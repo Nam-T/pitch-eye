@@ -106,7 +106,7 @@ uv run pitch-eye calibrate <video> --at 10
 
 `--at 10` nghĩa là lấy frame ở giây thứ 10. Nên chọn lúc ít người đứng che vạch.
 
-**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/<tên video>/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
+**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/<ngày>/<tên video>/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
 
 ### Phím tắt trong cửa sổ
 
@@ -139,10 +139,10 @@ Sau khi lưu (`s`), tool tạo thêm các file:
 
 | File | Nội dung |
 |---|---|
-| `outputs/<tên video>/calibration.json` | Kết quả calibration cùng các click đã lưu |
-| `outputs/<tên video>/calibration_overlay.jpg` | Ảnh gốc vẽ đè đường sân và lưới |
-| `outputs/<tên video>/calibration_topdown.jpg` | Ảnh nhìn từ trên xuống: vạch phải thẳng, sân phải ra hình chữ nhật |
-| `outputs/<tên video>/calibration_mask.png` | Vùng sân (màu trắng), dùng để loại người ở các sân bên cạnh |
+| `outputs/<ngày>/<tên video>/calibration.json` | Kết quả calibration cùng các click đã lưu |
+| `outputs/<ngày>/<tên video>/calibration_overlay.jpg` | Ảnh gốc vẽ đè đường sân và lưới |
+| `outputs/<ngày>/<tên video>/calibration_topdown.jpg` | Ảnh nhìn từ trên xuống: vạch phải thẳng, sân phải ra hình chữ nhật |
+| `outputs/<ngày>/<tên video>/calibration_mask.png` | Vùng sân (màu trắng), dùng để loại người ở các sân bên cạnh |
 
 ## Sửa kích thước sân, fit lại không cần click lại
 

@@ -13,14 +13,14 @@ uv run pytest                             # test
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests                     # strict type check
 uv run pitch-eye info <video>             # xem metadata video
-# Mỗi video một phiên outputs/<tên video>/ (src/pitch_eye/session.py): lệnh có video tự chọn phiên theo tên file,
-# lệnh khác dùng phiên gần nhất (outputs/.current) hoặc -s <tên>. Đường dẫn mặc định đều nằm trong phiên.
+# Mỗi video một phiên outputs/<YYYYMMDD>/<tên video>/ (src/pitch_eye/session.py); ngày: --date > phiên cũ cùng tên video > ngày GoPro ghi
+# trong MP4 (chỉ khi đồng hồ đã chỉnh, video mẫu ghi 2016) > báo lỗi. Lệnh khác dùng phiên gần nhất (outputs/.current) hoặc -s NGÀY/VIDEO. Đường dẫn mặc định đều nằm trong phiên.
 uv run pitch-eye sessions                 # liệt kê phiên + bước đã chạy
 uv run pitch-eye extract-frames <video> --every 1
-uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần đặt camera
+uv run pitch-eye calibrate <video> --at 10 --date 20261011   # click mốc sân, 1 lần / lần đặt camera
 uv run pitch-eye refit --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
-uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) -> detections.npz (box + màu thân áo); camera đúng chỗ cũ: --calibration outputs/<phiên cũ>/calibration.json
+uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) -> detections.npz (box + màu thân áo); camera đúng chỗ cũ: --calibration outputs/<ngày>/<video cũ>/calibration.json
 uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> tracks.csv (mét)
 uv run pitch-eye clean [--no-subs-before 123]  # chưa thay người trước 2:03: mọi mảnh lẻ phải là người đang đá; phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> tracks_clean.csv (+ .meta.json); video lấy từ phiên
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
@@ -29,7 +29,7 @@ uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đ�
 
 ## Cấu trúc (`src/pitch_eye/`)
 - `cli.py`: entry point `pitch-eye`
-- `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính
+- `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính, `mp4.py` đọc ngày quay (mvhd)
 - `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
 - `detection/`: `Detections` (box, conf, class, track_id, foot point), `PlayerDetector` (YOLO, MPS), `points_in_mask`
 - `detection/cache.py`: `DetectionCache` lưu mọi detection trong sân + màu thân áo (npz) để chạy lại tracking không cần YOLO

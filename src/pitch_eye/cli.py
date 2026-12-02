@@ -201,7 +201,7 @@ def _cmd_detect(args: argparse.Namespace) -> int:
     if not args.calibration.is_file():
         raise SessionError(
             f"No calibration at {args.calibration}: run 'pitch-eye calibrate {args.video}', or "
-            "pass --calibration outputs/<other session>/calibration.json if the camera stood "
+            "pass --calibration outputs/<DAY>/<VIDEO>/calibration.json if the camera stood "
             "exactly where it did for that video"
         )
     calib = load_calibration(args.calibration)
@@ -439,8 +439,13 @@ def _build_parser() -> argparse.ArgumentParser:
     with_session.add_argument(
         "-s",
         "--session",
-        help="Outputs folder name under outputs/ (default: the video's name, else the one "
-        "used last; see 'pitch-eye sessions')",
+        help="Session DAY/VIDEO under outputs/, e.g. 20261011/GX043492 (the video name "
+        "alone if unique; default: from the video, else the one used last; see "
+        "'pitch-eye sessions')",
+    )
+    with_session.add_argument(
+        "--date",
+        help="Match day YYYYMMDD of a new video (needed when the camera clock was not set)",
     )
 
     p_info = sub.add_parser("info", help="Show video metadata")
@@ -612,7 +617,7 @@ def _apply_session(args: argparse.Namespace) -> None:
     if not set(missing) - optional and args.session is None:
         return  # every path given: no session needed
     video = getattr(args, "video", None)
-    session = resolve_session(args.session, video)
+    session = resolve_session(args.session, video, getattr(args, "date", None))
     print(f"Session: {session.name} ({session.root})")
     if video is not None and args.command in ("calibrate", "detect"):
         session.remember_video(video)
@@ -626,13 +631,13 @@ def _apply_session(args: argparse.Namespace) -> None:
 def _cmd_sessions(args: argparse.Namespace) -> int:
     sessions = list_sessions()
     if not sessions:
-        print("No sessions yet: start with 'pitch-eye calibrate <video>'")
+        print("No sessions yet: start with 'pitch-eye calibrate <video> --date YYYYMMDD'")
         return 0
     current = current_session()
     for s in sessions:
         mark = "*" if s.name == current else " "
         video = s.video.name if s.video is not None else "-"
-        print(f"{mark} {s.name:20} video {video:20} done: {', '.join(s.steps_done()) or '-'}")
+        print(f"{mark} {s.name:28} video {video:20} done: {', '.join(s.steps_done()) or '-'}")
     return 0
 
 

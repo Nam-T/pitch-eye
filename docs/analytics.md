@@ -1,11 +1,11 @@
 # Phân tích (analytics)
 
-`pitch-eye analyze` đọc `tracks_clean.csv` (sau `clean`) của phiên (`outputs/<tên video>/`) và ghi vào `analysis/` trong phiên:
+`pitch-eye analyze` đọc `tracks_clean.csv` (sau `clean`) của phiên (`outputs/<ngày>/<tên video>/`) và ghi vào `analysis/` trong phiên:
 
 ```bash
-uv run pitch-eye analyze                     # phiên gần nhất; -s <tên> để chọn phiên khác
-open outputs/<tên video>/analysis/report.html   # báo cáo: bảng cầu thủ, heatmap, đội hình
-open outputs/<tên video>/analysis/ranking.pdf   # bảng xếp hạng in được
+uv run pitch-eye analyze                     # phiên gần nhất; -s 20261011/GX043492 để chọn phiên khác
+open outputs/<ngày>/<tên video>/analysis/report.html   # báo cáo: bảng cầu thủ, heatmap, đội hình
+open outputs/<ngày>/<tên video>/analysis/ranking.pdf   # bảng xếp hạng in được
 ```
 
 ## Tên cầu thủ (`--names`, mặc định `names.json` trong phiên)

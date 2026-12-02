@@ -1,23 +1,27 @@
-"""One folder of outputs per video: `outputs/<session>/`.
+"""One folder of outputs per video, grouped by match day: `outputs/<YYYYMMDD>/<video>/`.
 
-Every step of the pipeline reads and writes inside the session folder, so a second video
-never overwrites the first one's calibration, detections, tracks or analysis:
+Every step of the pipeline reads and writes inside the session folder, so another video
+(the same day or another day) never overwrites one's calibration, detections, tracks or
+analysis:
 
     outputs/
-      .current                  name of the session used last
-      GX043492/
-        session.json            the source video's path
-        calibration.json (+ previews)
-        detections.npz
-        tracks.csv
-        tracks_clean.csv, tracks_clean.meta.json, tracks_clean.mp4
-        names.json              player names (real names: never committed)
-        analysis/               players.csv, ranking.pdf, report.html, heatmaps, ...
-        frames/, debug/
+      .current                      session used last, e.g. 20261011/GX043492
+      20261011/
+        GX043492/
+          session.json              the source video's path and the match day
+          calibration.json (+ previews)
+          detections.npz
+          tracks.csv
+          tracks_clean.csv, tracks_clean.meta.json, tracks_clean.mp4
+          names.json                player names (real names: never committed)
+          analysis/                 players.csv, ranking.pdf, report.html, heatmaps, ...
+          frames/, debug/
 
-The session name defaults to the video's file name without extension. Commands with no
-video (track, clean, analyze) use the session named with `--session`, else the one used
-last.
+A session is named `<YYYYMMDD>/<video name>`. The day comes from `--date`, else from a
+session already made for that video, else from the date the camera wrote in the file
+(only if its clock looks set), else it must be given. Commands with no video use the
+session named with `--session` (the video name alone is enough if no other day has a
+video of that name), else the one used last.
 """
 
 from __future__ import annotations
@@ -25,11 +29,15 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
+
+from pitch_eye.ingest.mp4 import recording_date
 
 OUTPUTS = Path("outputs")
 _CURRENT = ".current"
-_NAME_OK = re.compile(r"[^\w.-]+", re.UNICODE)
+_UNSAFE = re.compile(r"[^\w.-]+", re.UNICODE)
+_DAY = re.compile(r"^\d{8}$")
 
 
 class SessionError(ValueError):
@@ -38,11 +46,15 @@ class SessionError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Session:
-    root: Path
+    root: Path  # outputs/<YYYYMMDD>/<video>
 
     @property
     def name(self) -> str:
-        return self.root.name
+        return f"{self.root.parent.name}/{self.root.name}"
+
+    @property
+    def day(self) -> str:
+        return self.root.parent.name
 
     @property
     def calibration(self) -> Path:
@@ -89,7 +101,7 @@ class Session:
     def remember_video(self, video: Path) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "session.json").write_text(
-            json.dumps({"video": str(video.resolve())}, indent=2)
+            json.dumps({"video": str(video.resolve()), "day": self.day}, indent=2)
         )
 
     def steps_done(self) -> list[str]:
@@ -104,18 +116,36 @@ class Session:
         return [step for step, path in steps.items() if path.exists()]
 
 
-def session_name(video: Path) -> str:
-    name = _NAME_OK.sub("_", video.stem).strip("._")
+def video_name(video: Path) -> str:
+    name = _UNSAFE.sub("_", video.stem).strip("._")
     if not name:
         raise SessionError(f"Cannot make a session name from {video}")
     return name
+
+
+def parse_day(text: str) -> str:
+    """YYYYMMDD (also accepts YYYY-MM-DD); must be a real calendar day."""
+    compact = text.replace("-", "")
+    try:
+        if not _DAY.match(compact):
+            raise ValueError
+        datetime.strptime(compact, "%Y%m%d")
+    except ValueError:
+        raise SessionError(f"Invalid date {text!r}: use YYYYMMDD, e.g. 20261011") from None
+    return compact
 
 
 def list_sessions(outputs: Path = OUTPUTS) -> list[Session]:
     if not outputs.is_dir():
         return []
     return sorted(
-        (Session(p) for p in outputs.iterdir() if p.is_dir() and not p.name.startswith(".")),
+        (
+            Session(video_dir)
+            for day_dir in outputs.iterdir()
+            if day_dir.is_dir() and _DAY.match(day_dir.name)
+            for video_dir in day_dir.iterdir()
+            if video_dir.is_dir() and not video_dir.name.startswith(".")
+        ),
         key=lambda s: s.name,
     )
 
@@ -129,26 +159,71 @@ def current_session(outputs: Path = OUTPUTS) -> str | None:
 
 
 def resolve_session(
-    name: str | None, video: Path | None = None, outputs: Path = OUTPUTS
+    name: str | None,
+    video: Path | None = None,
+    day: str | None = None,
+    outputs: Path = OUTPUTS,
+    *,
+    today: date | None = None,
 ) -> Session:
-    """Session from `--session`, else the video's name, else the one used last.
+    """Session from `--session`, else the video (+ day), else the one used last.
 
     The chosen session becomes the current one.
     """
-    chosen = name or (session_name(video) if video is not None else current_session(outputs))
-    if chosen is None:
+    if name is not None:
+        session = _by_name(name, outputs)
+    elif video is not None:
+        session = _for_video(video, day, outputs, today)
+    else:
+        last = current_session(outputs)
         existing = list_sessions(outputs)
-        if len(existing) == 1:
-            chosen = existing[0].name
+        if last is not None:
+            session = _by_name(last, outputs)
+        elif len(existing) == 1:
+            session = existing[0]
         else:
             names = ", ".join(s.name for s in existing) or "none yet"
             raise SessionError(
-                f"Which video? Pass --session NAME (sessions: {names}) or start with "
-                "'pitch-eye calibrate <video>'"
+                f"Which video? Pass --session (sessions: {names}) or start with "
+                "'pitch-eye calibrate <video> --date YYYYMMDD'"
             )
-    if _NAME_OK.search(chosen) or chosen.startswith("."):
-        raise SessionError(f"Invalid session name {chosen!r}")
-    session = Session(outputs / chosen)
     session.root.mkdir(parents=True, exist_ok=True)
-    (outputs / _CURRENT).write_text(chosen + "\n")
+    (outputs / _CURRENT).write_text(session.name + "\n")
     return session
+
+
+def _by_name(name: str, outputs: Path) -> Session:
+    parts = name.strip("/").split("/")
+    if len(parts) == 2:
+        day, video = parse_day(parts[0]), parts[1]
+        if _UNSAFE.search(video) or video.startswith("."):
+            raise SessionError(f"Invalid session name {name!r}")
+        return Session(outputs / day / video)
+    if len(parts) == 1 and parts[0] and not _UNSAFE.search(parts[0]):
+        matches = [s for s in list_sessions(outputs) if s.root.name == parts[0]]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            options = ", ".join(s.name for s in matches)
+            raise SessionError(f"{name!r} exists on several days ({options}): pass DAY/{name}")
+        raise SessionError(f"No session {name!r}; see 'pitch-eye sessions'")
+    raise SessionError(f"Invalid session name {name!r}: use YYYYMMDD/VIDEO")
+
+
+def _for_video(video: Path, day: str | None, outputs: Path, today: date | None) -> Session:
+    stem = video_name(video)
+    if day is not None:
+        return Session(outputs / parse_day(day) / stem)
+    known = [s for s in list_sessions(outputs) if s.root.name == stem]
+    if len(known) == 1:
+        return known[0]
+    if len(known) > 1:
+        options = ", ".join(s.name for s in known)
+        raise SessionError(f"{video.name} was used on several days ({options}): pass --date")
+    recorded = recording_date(video, today)
+    if recorded is not None:
+        return Session(outputs / recorded.strftime("%Y%m%d") / stem)
+    raise SessionError(
+        f"Which day was {video.name} recorded? Pass --date YYYYMMDD (the camera's clock "
+        "was not set, so the file does not tell)"
+    )

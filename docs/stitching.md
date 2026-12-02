@@ -28,7 +28,7 @@ uv run pitch-eye clean tracks.csv -o out.csv   # đường dẫn tự chọn, kh
 ```
 
 ## 0. Tracking theo đội (`tracker.py`, trước `clean`)
-`pitch-eye detect` chạy YOLO một lần và lưu mọi box trong sân cùng màu thân áo (`outputs/<tên video>/detections.npz`). `pitch-eye track` học hai màu bib từ chính các box đó rồi chạy ByteTrack, chỉ mất vài giây nên có thể chỉnh và chạy lại thoải mái.
+`pitch-eye detect` chạy YOLO một lần và lưu mọi box trong sân cùng màu thân áo (`outputs/<ngày>/<tên video>/detections.npz`). `pitch-eye track` học hai màu bib từ chính các box đó rồi chạy ByteTrack, chỉ mất vài giây nên có thể chỉnh và chạy lại thoải mái.
 
 ByteTrack thường chỉ ghép theo độ chồng box. Trên video mẫu, khi một track vừa mất hình, nó nhiều lần "sống lại" trên cầu thủ đội kia đứng đúng chỗ đó (giây ~24: track 4 vàng nhảy sang cầu thủ đỏ; giây ~51: track 100 vàng nhảy sang cầu thủ đỏ 13). Vì vậy tracker được sửa thành team-aware:
 - Mỗi box có nhãn kit: đội 0, đội 1, không bib (sat <= 0.05, hoặc áo có màu nhưng xa cả hai bib hơn 1.5 x `max_distance`), hoặc không rõ (bóng tối, quay lưng, bị che).
