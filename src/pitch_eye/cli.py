@@ -369,6 +369,8 @@ def _team_colors(meta: dict[str, Any]) -> dict[int, tuple[int, int, int]]:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
+    from pitch_eye.analytics.names import Names, load_names
+    from pitch_eye.analytics.pdf import mmss, write_ranking_pdf
     from pitch_eye.analytics.report import TeamInfo, analyze
     from pitch_eye.tracking.table import TrackTable
 
@@ -380,14 +382,28 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     teams = {
         int(t["team"]): TeamInfo(f"{t['color']} bib", colors[int(t["team"])]) for t in meta["teams"]
     }
-    result = analyze(TrackTable.read_csv(args.tracks), template, teams, args.out)
-    print(f"{'ID':>5} {'team':>5} {'min':>5} {'dist m':>7} {'m/min':>6} {'max km/h':>8} {'det':>5}")
+    names = load_names(args.names) if args.names.is_file() else Names()
+    if not args.names.is_file():
+        print(f"{args.names} not found: players are shown by id")
+    table = TrackTable.read_csv(args.tracks)
+    result = analyze(table, template, teams, args.out, names=names)
+    pdf_path = args.out / "ranking.pdf"
+    write_ranking_pdf(
+        pdf_path,
+        result.players,
+        names,
+        {t: info.name for t, info in teams.items()},
+        colors,
+        subtitle=f"Đoạn video dài {mmss(float(table['time_s'].max() - table['time_s'].min()))}",
+    )
+    print("player".rjust(16), " team  min  dist m  m/min  max km/h   det")
     for s in result.players:
+        name = names.player(s.player, s.team)[:16]
         print(
-            f"{s.player:5d} {s.team:5d} {s.time_on_pitch_s / 60:5.1f} {s.distance_m:7.0f} "
-            f"{s.meters_per_minute:6.0f} {s.top_speed_kmh:8.1f} {s.detected_share:5.0%}"
+            f"{name:>16} {s.team:5d} {s.time_on_pitch_s / 60:4.1f} {s.distance_m:7.0f} "
+            f"{s.meters_per_minute:6.0f} {s.top_speed_kmh:9.1f} {s.detected_share:5.0%}"
         )
-    print(f"Open {args.out / 'report.html'}")
+    print(f"Open {args.out / 'report.html'} and {pdf_path}")
     return 0
 
 
@@ -509,6 +525,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ana.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks_clean.csv"))
     p_ana.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
     p_ana.add_argument("-o", "--out", type=Path, default=Path("outputs/analysis"))
+    p_ana.add_argument(
+        "--names",
+        type=Path,
+        default=Path("outputs/names.json"),
+        help='Player / team names: {"teams": {"0": "Đỏ"}, "players": {"3": "..."}} '
+        "(real names: keep it out of git)",
+    )
     p_ana.set_defaults(func=_cmd_analyze)
     return parser
 

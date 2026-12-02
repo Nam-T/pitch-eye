@@ -19,6 +19,7 @@ import cv2
 import numpy as np
 
 from pitch_eye.analytics.heatmap import occupancy
+from pitch_eye.analytics.names import Names
 from pitch_eye.analytics.shape import TeamShape, average_positions, team_shape
 from pitch_eye.analytics.stats import ZONE_NAMES, PlayerStats, StatsConfig, player_stats
 from pitch_eye.calibration.pitch import PitchTemplate
@@ -48,6 +49,7 @@ def analyze(
     out_dir: Path,
     *,
     stats_config: StatsConfig | None = None,
+    names: Names | None = None,
     log: Callable[[str], None] = print,
 ) -> AnalysisResult:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -81,7 +83,7 @@ def analyze(
         "stats_config": dataclasses.asdict(stats_config or StatsConfig()),
     }
     (out_dir / "analysis.json").write_text(json.dumps(summary, indent=2))
-    _write_report(out_dir / "report.html", stats, shapes, teams)
+    _write_report(out_dir / "report.html", stats, shapes, teams, names or Names())
     log(f"Wrote {len(stats)} players' stats, heatmaps and report.html to {out_dir}")
     return AnalysisResult(stats, shapes, out_dir)
 
@@ -161,7 +163,11 @@ def _team_label(team: int, teams: dict[int, TeamInfo]) -> str:
 
 
 def _write_report(
-    path: Path, stats: list[PlayerStats], shapes: dict[int, TeamShape], teams: dict[int, TeamInfo]
+    path: Path,
+    stats: list[PlayerStats],
+    shapes: dict[int, TeamShape],
+    teams: dict[int, TeamInfo],
+    names: Names,
 ) -> None:
     def cell(v: object) -> str:
         return f"<td>{html.escape(str(v))}</td>"
@@ -171,8 +177,8 @@ def _write_report(
         estimated = s.inferred_distance_m / s.distance_m if s.distance_m else 0.0
         rows.append(
             "<tr>"
-            + cell(s.player)
-            + cell(_team_label(s.team, teams))
+            + cell(names.player(s.player, s.team))
+            + cell(names.team(s.team, _team_label(s.team, teams)))
             + cell(f"{s.time_on_pitch_s / 60:.1f}")
             + cell(f"{s.distance_m:.0f}")
             + cell(f"{s.meters_per_minute:.0f}")
@@ -221,7 +227,7 @@ tốc độ cao &lt; 25.2, nước rút từ 25.2 km/h. "Phát hiện" là tỉ 
 tính thiếu chứ không thừa). Tốc độ cao nhất là tốc độ trung bình tốt nhất trong 1 giây,
 chỉ tính trên đoạn có ít nhất 80% frame detect được.</p>
 <h2>Cầu thủ</h2>
-<table><tr><th>ID</th><th>Đội</th><th>Phút trên sân</th><th>Quãng đường (m)</th>
+<table><tr><th>Cầu thủ</th><th>Đội</th><th>Phút trên sân</th><th>Quãng đường (m)</th>
 <th>m/phút</th><th>Tốc độ max (km/h)</th>{zone_heads}<th>Pha tốc độ cao</th>
 <th>Nước rút</th><th>Phát hiện</th><th>Ước lượng</th><th>Heatmap</th></tr>
 {"".join(rows)}</table>

@@ -21,7 +21,7 @@ uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) ->
 uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> outputs/tracks.csv (mét)
 uv run pitch-eye clean --video <video> [--no-subs-before 123]  # chưa thay người trước 2:03: mọi mảnh lẻ phải là người đang đá; phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> outputs/tracks_clean.csv (+ .meta.json)
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
-uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đội hình -> outputs/analysis/ (report.html chỉ lưu trên máy)
+uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đội hình -> outputs/analysis/ (report.html + ranking.pdf, chỉ lưu trên máy); tên cầu thủ từ outputs/names.json (KHÔNG commit)
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)

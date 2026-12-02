@@ -5,7 +5,17 @@
 ```bash
 uv run pitch-eye analyze                     # mặc định: outputs/tracks_clean.csv -> outputs/analysis/
 open outputs/analysis/report.html            # báo cáo: bảng cầu thủ, heatmap, đội hình
+open outputs/analysis/ranking.pdf            # bảng xếp hạng in được
 ```
+
+## Tên cầu thủ (`--names`, mặc định `outputs/names.json`)
+ID sau `clean` là số. Người xem trận gán tên trong một file JSON, **không bao giờ commit** (tên người thật; `outputs/` đã gitignore):
+
+```json
+{"teams": {"0": "Đỏ", "1": "Vàng"}, "players": {"1": "...", "3": "..."}}
+```
+
+Tên đội cần ghi ở đây vì camera đọc màu bib theo ánh sáng: bib đỏ ở video mẫu ra "orange". ID không có tên giữ số (`#7`); thủ môn chưa có tên ghi `#9 (thủ môn)`. ID thay đổi mỗi lần chạy lại `clean` với luật khác, nên phải kiểm tra lại file tên sau mỗi lần như vậy.
 
 ```mermaid
 flowchart LR
@@ -23,6 +33,7 @@ flowchart LR
 | `heatmaps/player_<id>.png`, `heatmaps/team_<n>.png` | heatmap |
 | `positions_team_<n>.png` | vị trí trung bình (kèm bán kính di chuyển) |
 | `report.html` | gom tất cả, **chỉ lưu trên máy** (dữ liệu người thật, không publish) |
+| `ranking.pdf` | một trang A4: xếp hạng theo quãng đường, và theo quãng đường chạy tốc độ cao (>= 19.8 km/h, kèm số pha và tốc độ max). Bảng nào cũng có phút thi đấu (phút:giây), để người vào thay vài giây không bị đọc là đá kém. Cần font TrueType có dấu tiếng Việt (Arial / DejaVu Sans, xem `pdf.py`) |
 
 ## Các số đo (`stats.py`)
 - **Thời gian trên sân**: tổng các bước liên tục (hai hàng cách nhau <= 0.2s). Tính cả frame được điền (`filled` > 0): người đó vẫn đang đá.
