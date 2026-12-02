@@ -1,7 +1,7 @@
 import numpy as np
 
 from pitch_eye.tracking.appearance import RowSamples
-from pitch_eye.tracking.identity import Identification, refine_with_gallery
+from pitch_eye.tracking.identity import Identification, IdentityConfig, refine_with_gallery
 from pitch_eye.tracking.stitch import StitchResult
 from pitch_eye.tracking.table import TrackTable, summarize_tracks
 
@@ -39,10 +39,12 @@ LOOKS = {  # three teammates in the same bib: shirt / shorts / socks colours dif
 }
 
 
-def _crops(look: str | tuple[str, str], n: int, rng: np.random.Generator) -> np.ndarray:
+def _crops(
+    look: str | tuple[str, str], n: int, rng: np.random.Generator, noise: float = 0.4
+) -> np.ndarray:
     """Noisy colour histograms of one person (or of two people in one box)."""
     names = (look,) if isinstance(look, str) else look
-    out = rng.random((n, N_DIMS)) * 0.4
+    out = rng.random((n, N_DIMS)) * noise
     for name in names:
         out[:, list(LOOKS[name])] += 2.0 / len(names)
     return out / out.sum(axis=1, keepdims=True)
@@ -58,7 +60,11 @@ def _scene(a_until: float) -> TrackTable:
 
 
 def _refine(
-    fragment_look: str | tuple[str, str], a_until: float = 40.0
+    fragment_look: str | tuple[str, str],
+    a_until: float = 40.0,
+    *,
+    fragment_noise: float = 0.4,
+    cfg: IdentityConfig | None = None,
 ) -> tuple[StitchResult, list[Identification]]:
     rng = np.random.default_rng(0)
     table = _scene(a_until)
@@ -66,7 +72,8 @@ def _refine(
     desc = np.empty((len(table), N_DIMS))
     for tid, look in ((1, "a"), (2, "b"), (3, "c"), (4, fragment_look)):
         rows = ids == tid
-        desc[rows] = _crops(look, int(rows.sum()), rng)
+        noise = fragment_noise if tid == 4 else 0.4
+        desc[rows] = _crops(look, int(rows.sum()), rng, noise)
     samples = RowSamples(np.arange(len(table)), desc, np.ones(len(table)))
     summaries = summarize_tracks(table)
     result = StitchResult(
@@ -76,7 +83,7 @@ def _refine(
         sideline=[],
         links=[],
     )
-    return refine_with_gallery(result, summaries, table, samples)
+    return refine_with_gallery(result, summaries, table, samples, cfg)
 
 
 def test_reappearing_player_is_recognised_from_the_gallery() -> None:
@@ -126,3 +133,24 @@ def test_looking_back_detaches_a_piece_that_is_someone_else() -> None:
     assert refined.player_track[5] == 5  # its own id again: b was on the pitch then
     assert [(f.kind, f.track_ids, f.to_player) for f in found] == [("detached", [5], 2)]
     assert refined.player_track[1] == 1
+
+
+def test_no_substitute_yet_means_a_blurry_fragment_is_the_missing_player() -> None:
+    """Too blurred to be sure on looks alone; but before any substitution it must be a."""
+    roster = IdentityConfig(no_new_players_before_s=60)
+    _, alone = _refine("a", fragment_noise=3.0)
+    assert alone == []
+    refined, found = _refine("a", fragment_noise=3.0, cfg=roster)
+    assert refined.player_track[4] == 1
+    assert [(f.kind, f.to_player) for f in found] == [("roster", 1)]
+    late = IdentityConfig(no_new_players_before_s=45)  # fragment at 50s: a substitute?
+    assert _refine("a", fragment_noise=3.0, cfg=late)[1] == []
+
+
+def test_no_substitute_yet_never_forces_someone_who_looks_like_another_player() -> None:
+    """Only a could be there, but the fragment looks like c (on the pitch): not forced."""
+    roster = IdentityConfig(no_new_players_before_s=60)
+    for noise in (1.5, 3.0):
+        refined, found = _refine("c", fragment_noise=noise, cfg=roster)
+        assert refined.player_track[4] == 4
+        assert found == []

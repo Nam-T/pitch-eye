@@ -153,19 +153,25 @@ Hai việc, cả hai dùng luật chặt ở trên:
 - **Rà ngược**: mỗi đoạn của chuỗi dài được so với album học **không có nó** (cầu thủ còn >= 30 crop). Đoạn nào rõ ràng là người khác thì bị tách ra thành mảnh riêng.
 - **Nhận lại người xuất hiện lại**: mảnh lẻ (>= 6 crop) được gán cho cầu thủ trong album nếu rõ ràng là người đó, người đó không có mặt trên sân cùng lúc, và chạy kịp tới (8 m/s + 3m).
 
-Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
+### Chưa thay người thì không có người mới (`--no-subs-before SECONDS`)
+Đây là thông tin của trận, chỉ người xem mới biết. Ví dụ ở video mẫu, người thay đầu tiên vào sân lúc 2:03 thì truyền `--no-subs-before 123`. Trước mốc đó, mọi mảnh lẻ **phải** là một trong những người đang đá. Mảnh được gán (ghi `roster`) cho người duy nhất / gần nhất trong số những người **có thể** là nó (cùng đội, không có mặt trên sân lúc đó, chạy kịp tới), với ngưỡng nới: khoảng cách <= 0.25, và nếu có nhiều người có thể thì tỉ lệ >= 1.3. Ở mức đó, phép thử không loại trừ ai cũng đúng 98.1%. Thêm hai chặn:
+- Trong cả đội, người mảnh này **giống nhất** phải là một trong những người có thể ở đó. Nếu mảnh giống nhất một người đang có mặt trên sân, nó không bị ép vào ai.
+- Mảnh "chưa chắc" (box ôm hai người) không bao giờ bị ép.
+
+Video mẫu (`--no-subs-before 123`): mảnh 422 (115.6–122.7s) chỉ có thể là cầu thủ đỏ 13. Ngoại hình khớp (0.16), ảnh xác nhận cùng áo trong tay dài navy và quần tối → gán về 13. Mảnh 449 bắt đầu lúc 122.7s (2:03), áo cam, là người vào thay: giữ ID mới, và 13 rời sân đúng lúc đó.
+
+Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Không có `--no-subs-before`, mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
 
 ## Đọc kết quả
 `clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). `.meta.json` lưu `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
 
-Video mẫu (2 phút): 182 track → **19 ID cho 14 người**. 13 chuỗi phủ cả trận (0–128.5s; cầu thủ 29 từ 6s), cầu thủ đỏ 13 tới 98.7s, cầu thủ đỏ 1 tới 119.8s; hai thủ môn mỗi người một ID. **Không đội nào có lúc quá 6 người.**
+Video mẫu (2 phút, `--no-subs-before 123`): 182 track → **18 ID cho 15 người** (14 người đá từ đầu + 1 người vào thay lúc 2:03). Mỗi người đá từ đầu giữ **một ID suốt trận**: 12 chuỗi phủ 0–128.5s (cầu thủ 29 từ 6s), cầu thủ đỏ 13 tới 122.7s (rời sân lúc thay người), cầu thủ đỏ 1 tới 119.8s; hai thủ môn mỗi người một ID. Người vào thay là 449. **Không đội nào có lúc quá 6 người.**
 
 Kiểm tra bằng mắt: mỗi ID một crop mỗi 3s (~600 crop), kèm ảnh rộng ở các lúc đáng ngờ. **Không có crop nào là người khác** với chủ ID. Các ca từng sai đều đúng: giây 10 (đỏ 1 từng thành "41 vàng"), 24s, 30s, 47s (đỏ 6 từng thành 1, một cầu thủ vàng nhận nhãn 6), 51s, 100s.
 
 Còn lại (không sai người, chỉ chưa đủ chắc để nối):
 - 3 đoạn "chưa chắc" (`?44` 9.7–11.9s, `?120` 27–29s, `?349` 97–101.5s, tổng ~7.5s) là box ôm hai người, vẽ màu xám.
-- Hai mảnh đỏ cuối trận (422: 115.6–122.7s, 449: 122.7–128.5s) chưa nối vào 13 hay 1 vì ngoại hình không đủ chắc.
-- Tính theo thời gian xuất hiện: ~98.7% (1548/1568 giây-người) nằm trong chuỗi đúng ID chính; phần còn lại là các mảnh trên, chờ bước gán tên.
+- Tính theo thời gian xuất hiện: ~99.5% (1560/1568 giây-người) nằm trong chuỗi đúng ID của người đó; phần còn lại là 3 đoạn "?" ở trên.
 - Đoạn mất detect hẳn (ví dụ 12.5–18s ở góc xa không có box nào) để trống.
 
 ## Kiểm tra bằng mắt

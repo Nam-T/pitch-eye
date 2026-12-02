@@ -22,7 +22,11 @@ from pitch_eye.tracking.duplicates import (
     fold_duplicates,
     merge_handovers,
 )
-from pitch_eye.tracking.identity import Identification, refine_with_gallery
+from pitch_eye.tracking.identity import (
+    Identification,
+    IdentityConfig,
+    refine_with_gallery,
+)
 from pitch_eye.tracking.split import (
     Split,
     split_at_gaps,
@@ -63,6 +67,7 @@ def clean_tracks(
     log: Log = print,
     appearance: dict[int, FloatArray] | None = None,
     samples: RowSamples | None = None,
+    identity: IdentityConfig | None = None,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
     the same raw tracks); so does `samples`, the clear crops behind it."""
@@ -129,9 +134,9 @@ def clean_tracks(
     result = stitch_tracks(summaries, teams, cfg, appearance)
     identifications: list[Identification] = []
     if samples is not None:
-        result, identifications = refine_with_gallery(result, summaries, table, samples)
+        result, identifications = refine_with_gallery(result, summaries, table, samples, identity)
         for ident in identifications:
-            verb = "looks like" if ident.kind == "detached" else "is"
+            verb = {"detached": "looks like", "rejoined": "is", "roster": "can only be"}[ident.kind]
             log(
                 f"  {ident.kind}: tracks {ident.track_ids} of {ident.from_player} {verb} "
                 f"player {ident.to_player} (distance {ident.distance:.2f}, "

@@ -259,6 +259,7 @@ def _cmd_track(args: argparse.Namespace) -> int:
 def _cmd_clean(args: argparse.Namespace) -> int:
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
     from pitch_eye.tracking.clean import clean_tracks
+    from pitch_eye.tracking.identity import IdentityConfig
     from pitch_eye.tracking.table import TrackTable
     from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
 
@@ -266,7 +267,12 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     if pitch is None:
         print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
     pitch = pitch or DEFAULT_PITCH
-    out = clean_tracks(TrackTable.read_csv(args.tracks), pitch, args.video)
+    out = clean_tracks(
+        TrackTable.read_csv(args.tracks),
+        pitch,
+        args.video,
+        identity=IdentityConfig(no_new_players_before_s=args.no_subs_before),
+    )
     result, clean, team_model = out.stitch, out.table, out.team_model
     splits, duplicates, handovers, cfg = (
         out.splits,
@@ -436,6 +442,13 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("outputs/calibration.json"),
         help="Pitch size for the sideline check",
+    )
+    p_cln.add_argument(
+        "--no-subs-before",
+        type=float,
+        metavar="SECONDS",
+        help="No substitute came on before this time: every player seen earlier is one "
+        "of those already playing (e.g. 123 for a first substitution at 2:03)",
     )
     p_cln.set_defaults(func=_cmd_clean)
 

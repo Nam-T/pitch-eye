@@ -46,6 +46,13 @@ class IdentityConfig:
     shrinkage: float = 1e-3  # ridge on the within-player scatter (256 colour bins)
     max_speed_mps: float = 8.0
     slack_m: float = 3.0
+    # Known from the match (no substitute came on before this time): every fragment seen
+    # earlier is one of the players already on the pitch. Among those it could be (team,
+    # not on the pitch then, reachable) it takes the nearest, under looser limits: right
+    # 98.1% on held-out pieces at these values even with no elimination at all.
+    no_new_players_before_s: float | None = None
+    roster_max_distance: float = 0.25
+    roster_min_ratio: float = 1.3  # only when more than one player is possible
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +89,7 @@ def fit_identity(
 
 @dataclass(frozen=True, slots=True)
 class Identification:
-    kind: Literal["detached", "rejoined"]
+    kind: Literal["detached", "rejoined", "roster"]
     track_ids: list[int]  # the piece (detached) or the fragment's tracks (rejoined)
     from_player: int
     to_player: int  # detached: the player it looked like (it gets its own id)
@@ -101,13 +108,16 @@ def _nearest(
     model: IdentityModel,
     query: FloatArray,
     centers: dict[int, FloatArray],
+    *,
+    allow_single: bool = False,
 ) -> _Match | None:
-    if len(centers) < 2:
+    if not centers or (len(centers) < 2 and not allow_single):
         return None  # nothing to be "clearly nearer" than
     z = model.embed(query)
     dist = {p: float(np.linalg.norm(z - c)) for p, c in centers.items()}
     order = sorted(dist, key=dist.__getitem__)
-    first, second = dist[order[0]], dist[order[1]]
+    first = dist[order[0]]
+    second = dist[order[1]] if len(order) > 1 else float("inf")
     return _Match(order[0], first, second / max(first, 1e-9))
 
 
@@ -200,6 +210,35 @@ def refine_with_gallery(
                     )
                 )
 
+    def _by_elimination(
+        model: IdentityModel,
+        query: FloatArray,
+        pieces: list[TrackSummary],
+        fragment: int,
+        team: dict[int, int],
+        candidates: list[int],
+    ) -> _Match | None:
+        """With no substitute yet, the fragment is one of the players who could be there."""
+        closed = cfg.no_new_players_before_s
+        if closed is None or min(s.start_s for s in pieces) >= closed:
+            return None
+        if team[fragment] == UNSURE_TEAM:
+            return None  # boxes of unknown kit were boxes around two players
+        possible = [
+            p for p in candidates if _fits_in([summaries[t] for t in members(p)], pieces, cfg)
+        ]
+        overall = _nearest(
+            model, query, centers(model, in_album, labels, candidates), allow_single=True
+        )
+        if overall is None or overall.player not in possible:
+            return None  # looks most like someone on the pitch at the time: not forced
+        match = _nearest(
+            model, query, centers(model, in_album, labels, possible), allow_single=True
+        )
+        if match is None or match.distance > cfg.roster_max_distance:
+            return None
+        return match if match.ratio >= cfg.roster_min_ratio else None
+
     # Reappearing players: leftover fragments against the album.
     album_team = gallery()
     labels = album.labels(player_track)
@@ -211,23 +250,26 @@ def refine_with_gallery(
             crops = album.crops_of(tracks)
             if crops.sum() < cfg.min_crops:
                 continue
+            query = album.samples.descriptors[crops]
+            pieces = [summaries[t] for t in tracks]
             candidates = _same_team(team[fragment], album_team)
-            match = _nearest(
-                model,
-                album.samples.descriptors[crops],
-                centers(model, in_album, labels, candidates),
-            )
-            if not _confident(match, cfg) or match is None:
-                continue
-            target = [summaries[t] for t in members(match.player)]
-            if not _fits_in(target, [summaries[t] for t in tracks], cfg):
+            match = _nearest(model, query, centers(model, in_album, labels, candidates))
+            kind: Literal["rejoined", "roster"] = "rejoined"
+            if not (
+                _confident(match, cfg)
+                and match is not None
+                and _fits_in([summaries[t] for t in members(match.player)], pieces, cfg)
+            ):
+                match = _by_elimination(model, query, pieces, fragment, team, candidates)
+                kind = "roster"
+            if match is None:
                 continue
             for t in tracks:
                 player_track[t] = match.player
             team.pop(fragment, None)
             found.append(
                 Identification(
-                    "rejoined", sorted(tracks), fragment, match.player, match.distance, match.ratio
+                    kind, sorted(tracks), fragment, match.player, match.distance, match.ratio
                 )
             )
 
