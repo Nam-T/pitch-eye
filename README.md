@@ -18,7 +18,14 @@ flowchart LR
   E --> F[Heatmap, tốc độ, đội hình]
 ```
 
-## Cấu trúc
+## Bắt đầu
+```bash
+uv sync
+uv run pitch-eye info path/to/video.MP4
+uv run pitch-eye extract-frames path/to/video.MP4 -o outputs/frames --every 1
+```
+
+## Cấu trúc (`src/pitch_eye/`)
 ```
 ingest/        # đọc video, cắt frame, hiệu chỉnh ống kính
 calibration/   # homography sân
