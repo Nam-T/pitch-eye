@@ -17,6 +17,7 @@ flowchart LR
     I --> J{nhìn lại từng mối nối:<br/>trước và sau có cùng ngoại hình?}
     J -- không --> K[gỡ mối nối, cấm cặp đó] --> I
     J -- có --> L[ghi ngược đội + ID cho cả chuỗi]
+    L --> M[kho ảnh cầu thủ: học từ chuỗi dài<br/>rà lại từng đoạn, nhận lại mảnh lẻ]
 ```
 
 ```bash
@@ -130,6 +131,29 @@ Nối xong, mỗi mối nối được kiểm tra bằng **toàn bộ** những 
 Ở lần chạy hiện tại không còn mối nối nào bị gỡ: các lỗi nó từng bắt (nối mù, box hai người) đã bị chặn từ gốc ở các luật trên. Nó vẫn chạy như lưới an toàn.
 
 Nguyên tắc: **nối nhầm tệ hơn bỏ sót**. Nối nhầm gộp số liệu hai người; bỏ sót thì sửa ở bước gán tên thủ công. Ngưỡng medium/long được siết sau khi xem ảnh: mọi link dài đúng người có khoảng cách <= 0.21, một link sai ở 0.254; một link medium sai ở 0.353.
+
+## 6. Kho ảnh cầu thủ (`identity.py`, sau khi nối)
+Histogram màu cố định chỉ phân biệt đồng đội ở mức AUC ~0.90, vì ánh sáng ở các vùng sân làm màu của một người đổi nhiều ngang khác biệt giữa hai đồng đội. Nhưng sau khi nối, các chuỗi dài (>= 30s) chính là **album ảnh của từng cầu thủ trong trận này**, chụp từ mọi phía và ở mọi vùng sân. LDA trên các crop đó học ra màu nào phân biệt **đúng những người này**, màu nào chỉ đổi theo ánh sáng/tư thế.
+
+Đo trên video mẫu, mỗi lần che một đoạn 5s của một cầu thủ khỏi album, rồi hỏi "đoạn này là ai trong cả đội" (không dùng vị trí hay thời gian):
+
+| Cách so | AUC | Giữ được cặp cùng người khi chỉ 1% cặp khác người lọt |
+|---|---|---|
+| Histogram màu (stitch hiện tại) | 0.89 | 47% |
+| Gộp theo góc nhìn trước/sau/trái/phải (theo hướng chạy) | 0.89 | — |
+| So với crop giống nhất trong kho | 0.89–0.91 | 34–42% |
+| So crop cùng vùng sân | 0.90–0.92 | 48–49% |
+| **Học từ album của trận (LDA)** | **0.96–0.97** | **64%** |
+
+Đoán người gần nhất: đúng 95.3%. Chỉ nhận khi người gần nhất **rõ ràng** gần hơn người thứ hai (tỉ lệ >= 1.6) và khoảng cách <= 0.20: đúng 99.2% (2 sai / 249), nhận 89% số đoạn.
+
+Lưu theo góc nhìn (trước/sau/trái/phải) **đã thử và không giúp**: chia nhỏ theo góc làm mỗi phần ít ảnh hơn nên nhiễu hơn, và cái giới hạn là đặc trưng màu chứ không phải cách gộp. Học từ album thì giải quyết đúng chỗ đó.
+
+Hai việc, cả hai dùng luật chặt ở trên:
+- **Rà ngược**: mỗi đoạn của chuỗi dài được so với album học **không có nó** (cầu thủ còn >= 30 crop). Đoạn nào rõ ràng là người khác thì bị tách ra thành mảnh riêng.
+- **Nhận lại người xuất hiện lại**: mảnh lẻ (>= 6 crop) được gán cho cầu thủ trong album nếu rõ ràng là người đó, người đó không có mặt trên sân cùng lúc, và chạy kịp tới (8 m/s + 3m).
+
+Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
 
 ## Đọc kết quả
 `clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). `.meta.json` lưu `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).

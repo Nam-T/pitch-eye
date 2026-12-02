@@ -294,6 +294,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
         "reviewed": [dataclasses.asdict(r) for r in result.reviewed],
+        "identifications": [dataclasses.asdict(i) for i in out.identifications],
         "revivals_cut": out.revivals,
         "stray_rows_dropped": out.stray_rows,
         "max_on_pitch": {str(k): v for k, v in crowd.items()},
@@ -308,7 +309,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         f"{len(splits)} ID switches cut, {len(duplicates)} duplicate boxes folded, "
         f"{len(handovers)} handovers merged, "
         f"{len(result.links)} fragments joined, {len(result.reviewed)} joins undone on review, "
-        f"{out.revivals} revivals cut)"
+        f"{out.revivals} revivals cut, "
+        f"{len(out.identifications)} fixed by the player gallery)"
     )
     for team, members in sorted(by_team.items()):
         if team == NO_TEAM:

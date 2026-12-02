@@ -13,7 +13,7 @@ import numpy as np
 
 from pitch_eye.calibration.pitch import PitchTemplate
 from pitch_eye.detection.detections import FloatArray
-from pitch_eye.tracking.appearance import sample_rows, track_appearance
+from pitch_eye.tracking.appearance import RowSamples, sample_rows, track_appearance
 from pitch_eye.tracking.duplicates import (
     Duplicate,
     Handover,
@@ -22,6 +22,7 @@ from pitch_eye.tracking.duplicates import (
     fold_duplicates,
     merge_handovers,
 )
+from pitch_eye.tracking.identity import Identification, refine_with_gallery
 from pitch_eye.tracking.split import (
     Split,
     split_at_gaps,
@@ -51,6 +52,7 @@ class CleanResult:
     handovers: list[Handover] = field(default_factory=list)
     stray_rows: int = 0
     revivals: int = 0  # tracks cut where they were lost and revived
+    identifications: list[Identification] = field(default_factory=list)
 
 
 def clean_tracks(
@@ -60,9 +62,10 @@ def clean_tracks(
     *,
     log: Log = print,
     appearance: dict[int, FloatArray] | None = None,
+    samples: RowSamples | None = None,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
-    the same raw tracks)."""
+    the same raw tracks); so does `samples`, the clear crops behind it."""
     raw, stray = trim_stray_ends(raw)
     if stray:
         log(f"  dropped {stray} stray rows (a lost track revived for a frame or two)")
@@ -119,10 +122,21 @@ def clean_tracks(
             log("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
         else:
             log(f"Reading player appearance from {video} ...")
-            appearance = track_appearance(table, sample_rows(video, table))
+            samples = sample_rows(video, table)
+            appearance = track_appearance(table, samples)
             log(f"  appearance for {len(appearance)}/{len(summaries)} tracks")
     cfg = StitchConfig(pitch=pitch)
     result = stitch_tracks(summaries, teams, cfg, appearance)
+    identifications: list[Identification] = []
+    if samples is not None:
+        result, identifications = refine_with_gallery(result, summaries, table, samples)
+        for ident in identifications:
+            verb = "looks like" if ident.kind == "detached" else "is"
+            log(
+                f"  {ident.kind}: tracks {ident.track_ids} of {ident.from_player} {verb} "
+                f"player {ident.to_player} (distance {ident.distance:.2f}, "
+                f"{ident.ratio:.1f}x nearer than the next)"
+            )
 
     ids = table["track_id"].astype(np.int64)
     kept = table.filter(np.isin(ids, list(result.player_track)))
@@ -146,4 +160,5 @@ def clean_tracks(
         handovers=handovers,
         stray_rows=stray,
         revivals=revivals,
+        identifications=identifications,
     )
