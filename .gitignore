@@ -23,6 +23,8 @@ runs/
 *.MOV
 *.LRV
 *.THM
+# Demo cho README (được phép đăng), chỉ thư mục này
+!docs/media/*.mp4
 
 # Model weights
 *.pt

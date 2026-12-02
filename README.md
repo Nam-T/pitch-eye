@@ -2,6 +2,11 @@
 
 Phân tích video cầu thủ từ camera cố định (GoPro HERO7 Black) quay toàn cảnh sân bóng từ trên cao.
 
+## Demo
+![pitch-eye demo: box theo đội, ID cố định, bản đồ sân góc trên trái](docs/media/demo.gif)
+
+Trận 7 người ngày 11/10/2026, đoạn 10 giây. Box màu theo đội, thủ môn màu trắng, mỗi cầu thủ giữ một ID cả trận; góc trên trái là vị trí trên sân (mét), chấm rỗng là vị trí suy ra lúc camera không thấy. Video đầy đủ (2 phút 8 giây, 720p): [docs/media/demo.mp4](docs/media/demo.mp4). Video được đăng với sự đồng ý của người quay; tên cầu thủ không có trong repo.
+
 ## Mục tiêu
 - Sửa méo fisheye và homography: đổi tọa độ ảnh sang tọa độ sân (mét)
 - Detect và track cầu thủ, bóng (YOLO + ByteTrack)
