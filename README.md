@@ -25,6 +25,9 @@ uv run pitch-eye info path/to/video.MP4
 uv run pitch-eye extract-frames path/to/video.MP4 -o outputs/frames --every 1
 ```
 
+## Tài liệu
+- [Calibration: click mốc sân](docs/calibration.md)
+
 ## Cấu trúc (`src/pitch_eye/`)
 ```
 ingest/        # đọc video, cắt frame, hiệu chỉnh ống kính

@@ -40,6 +40,9 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Biên dọc gần camera bị khung thành dưới chân camera che: chỉ click vạch thì không đủ biết chiều rộng sân, cần thêm chân cột khung thành (`--goal-width`) hoặc chấm giữa sân.
 - Có các sân bên cạnh trong khung hình: dùng `pitch_mask` để bỏ người ngoài sân.
 
+## Tài liệu
+- `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
+
 ## Quy tắc
 Chi tiết trong `.claude/rules/`:
 - `git.md`: quy tắc commit message
