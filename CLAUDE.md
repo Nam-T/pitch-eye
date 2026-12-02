@@ -17,7 +17,8 @@ uv run pitch-eye extract-frames <video> -o outputs/frames --every 1
 uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần đặt camera
 uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
-uv run pitch-eye track <video> --end 20 --video-out outputs/tracked.mp4   # detect + track -> outputs/tracks.csv (mét)
+uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) -> outputs/detections.npz (box + màu thân áo)
+uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> outputs/tracks.csv (mét)
 uv run pitch-eye clean --video <video>  # phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> outputs/tracks_clean.csv (+ .meta.json)
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
 ```
@@ -27,8 +28,9 @@ uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo 
 - `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính
 - `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
 - `detection/`: `Detections` (box, conf, class, track_id, foot point), `PlayerDetector` (YOLO, MPS), `points_in_mask`
-- `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập), `track_video` (detect → lọc theo mask sân → track → tọa độ mét + màu thân áo), ghi CSV
-  - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `appearance.py` ngoại hình ngoài bib (tay áo trong, quần, tất, giày) để nhận lại người, `split.py` cắt track khi tracker nhảy sang người đội kia (phiếu màu bib từng frame), `duplicates.py` gộp box trùng (hai ID thay phiên trên một người), `stitch.py` bỏ rác/người ngoài biên + nối đoạn theo bậc khoảng mất hình
+- `detection/cache.py`: `DetectionCache` lưu mọi detection trong sân + màu thân áo (npz) để chạy lại tracking không cần YOLO
+- `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập, team-aware: track đã rõ màu bib không bao giờ khớp sang box màu khác), `pipeline.py` (`detect_video` → `team_model_from_detections` → `track_detections`), ghi CSV
+  - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `appearance.py` ngoại hình ngoài bib (tay áo trong, quần, tất, giày) để nhận lại người, `split.py` cắt track khi tracker nhảy sang người đội kia (phiếu màu bib từng frame), `duplicates.py` gộp box trùng (hai ID thay phiên trên một người) + trả ID gốc khi ID mới chiếm cầu thủ trước lúc ID cũ tắt (`find_handovers`), `stitch.py` bỏ rác/người ngoài biên + nối đoạn theo bậc khoảng mất hình
 - `viz/`: `Marks` + `compose_frame` (box, nhãn, minimap góc trên trái), `render.py` vẽ lại video từ bảng track
 - `analytics/`: tính chỉ số, heatmap
 - `viz/`: vẽ kết quả lên video, dashboard

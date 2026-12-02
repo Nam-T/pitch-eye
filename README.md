@@ -24,13 +24,17 @@ uv sync
 uv run pitch-eye info path/to/video.MP4
 uv run pitch-eye extract-frames path/to/video.MP4 -o outputs/frames --every 1
 uv run pitch-eye calibrate path/to/video.MP4 --at 10        # xem docs/calibration.md
-uv run pitch-eye track path/to/video.MP4 --video-out outputs/tracked.mp4
+uv run pitch-eye detect path/to/video.MP4                    # YOLO, lưu outputs/detections.npz
+uv run pitch-eye track                                       # track theo đội -> outputs/tracks.csv
+uv run pitch-eye clean --video path/to/video.MP4             # nối thành từng cầu thủ, xem docs/stitching.md
+uv run pitch-eye render path/to/video.MP4                    # vẽ kết quả lên video
 ```
 
 Cần file weights YOLO đặt ở `weights/yolo26m.pt` (tải từ Ultralytics).
 
 ## Tài liệu
 - [Calibration: click mốc sân](docs/calibration.md)
+- [Tracking + nối track](docs/stitching.md)
 
 ## Cấu trúc (`src/pitch_eye/`)
 ```

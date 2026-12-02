@@ -53,6 +53,11 @@ DEFAULT_TIERS = (
 class StitchConfig:
     min_track_s: float = 1.0  # shorter tracks are junk (flicker, false positives)
     min_mean_conf: float = 0.5
+    # A short track the detector is unsure of was, on the sample match, a box around two
+    # players at once (a yellow and a red bib in one box). Joining it hands one player's id
+    # to the other. Real short tracks there (a player behind the goal net) scored >= 0.65.
+    short_track_s: float = 3.0
+    min_short_conf: float = 0.6
     min_inside_fraction: float = 0.5  # mostly outside the lines: sideline, not a player
     max_speed_mps: float = 8.0  # fast sprint; bounds how far a player can move in a gap
     slack_m: float = 3.0  # foot-point noise: box jitter, feet hidden by the goal net
@@ -106,7 +111,9 @@ class _Chain:
 
 
 def is_junk(s: TrackSummary, cfg: StitchConfig) -> bool:
-    return s.duration_s < cfg.min_track_s or s.mean_conf < cfg.min_mean_conf
+    if s.duration_s < cfg.min_track_s or s.mean_conf < cfg.min_mean_conf:
+        return True
+    return s.duration_s <= cfg.short_track_s and s.mean_conf < cfg.min_short_conf
 
 
 def is_sideline(s: TrackSummary, cfg: StitchConfig) -> bool:

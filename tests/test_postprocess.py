@@ -397,3 +397,70 @@ def test_teammate_side_by_side_is_not_a_duplicate() -> None:
     summaries = summarize_tracks(table)
     teams, _ = classify_teams(summaries)
     assert find_duplicates(table, summaries, teams) == []
+
+
+def _boxes_from_pitch(table: TrackTable) -> TrackTable:
+    """Image boxes that follow the pitch position (20 px per metre, 20 px wide)."""
+    x1 = table["x_m"] * 20.0
+    return table.with_columns(
+        x1=x1, y1=np.zeros(len(table)), x2=x1 + 20, y2=np.full(len(table), 60.0)
+    )
+
+
+def _handover_table(offset_m: float) -> TrackTable:
+    """Track 1 runs 0-5s; track 2 appears at 4s `offset_m` beside it and runs on to 10s."""
+    old = _track(1, 0, 5, (10, 10), (15, 10), YELLOW)
+    new = _track(2, 4, 10, (14 + offset_m, 10), (20 + offset_m, 10), YELLOW)
+    return _boxes_from_pitch(_table(old, new, _track(3, 0, 10, (30, 20), (31, 20), RED)))
+
+
+def _handovers(table: TrackTable) -> list[tuple[int, int]]:
+    from pitch_eye.tracking.duplicates import find_handovers
+
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    return [(h.track_id, h.original_track) for h in find_handovers(table, summaries, teams)]
+
+
+def test_new_id_on_the_same_player_goes_back_to_the_original_id() -> None:
+    from pitch_eye.tracking.duplicates import find_handovers, merge_handovers
+
+    table = _handover_table(offset_m=0.1)
+    assert _handovers(table) == [(2, 1)]
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    merged = merge_handovers(table, find_handovers(table, summaries, teams))
+    ids = merged["track_id"].astype(int)
+    assert set(ids) == {1, 3}
+    frames = merged["frame"][ids == 1]
+    assert len(frames) == len(np.unique(frames))  # one row per frame for the player
+    assert merged["time_s"][ids == 1].max() == pytest.approx(10)
+
+
+def test_teammate_passing_by_does_not_take_the_id() -> None:
+    assert _handovers(_handover_table(offset_m=1.5)) == []
+
+
+def test_handover_with_hidden_feet_is_found_by_box_overlap() -> None:
+    """Far side: the old box shrinks (feet hidden), its foot point lands 3m off."""
+    table = _handover_table(offset_m=0.0)
+    old = (table["track_id"] == 1) & (table["time_s"] >= 4)
+    y_m = np.where(old, table["y_m"] + 3.0, table["y_m"])
+    y2 = np.where(old, 40.0, table["y2"])  # same box top, shorter: still overlaps
+    table = table.with_columns(y_m=y_m, y2=y2)
+    assert _handovers(table) == [(2, 1)]
+
+
+def test_short_unsure_track_is_junk() -> None:
+    """Short tracks the detector is unsure of were boxes around two players at once."""
+    from pitch_eye.tracking.stitch import is_junk
+
+    cfg = StitchConfig()
+    unsure, sure = (
+        summarize_tracks(_table(_track(1, 0, 1.7, (10, 10), (12, 10), YELLOW, conf=c)))[1]
+        for c in (0.55, 0.7)
+    )
+    assert is_junk(unsure, cfg)
+    assert not is_junk(sure, cfg)
+    long_unsure = summarize_tracks(_table(_track(1, 0, 6, (10, 10), (12, 10), YELLOW, conf=0.55)))
+    assert not is_junk(long_unsure[1], cfg)

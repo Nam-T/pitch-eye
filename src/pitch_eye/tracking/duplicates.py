@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.table import TrackSummary, TrackTable
 from pitch_eye.tracking.teams import NO_TEAM
 
@@ -115,3 +116,137 @@ def fold_duplicates(table: TrackTable, duplicates: list[Duplicate]) -> TrackTabl
         keep &= ~((ids == dup) & np.isin(frames, host_frames))
     new_ids = np.array([host_of.get(int(i), int(i)) for i in ids], dtype=np.float64)
     return table.with_columns(track_id=new_ids).filter(keep)
+
+
+@dataclass(frozen=True, slots=True)
+class HandoverConfig:
+    # A new id that starts on a player while the old id still lives, and takes over when
+    # the old id ends. Measured on the sample match while both ids lived:
+    # - same player: 0.07-0.48m apart on the pitch, or image boxes overlapping (IoU 0.49-0.82);
+    # - different players: >= 1.2m apart and IoU <= 0.32.
+    # The image overlap is needed on the far side: when a player's feet are hidden behind
+    # another, the box shrinks and the foot point lands metres away (4.3m once at 51s).
+    max_overlap_s: float = 2.0  # the old id ends at most this long after the new one starts
+    max_distance_m: float = 0.6  # median distance on the pitch while both live ...
+    min_iou: float = 0.45  # ... or median overlap of their image boxes
+    max_time_offset_s: float = 0.3  # rows this close in time are compared
+    min_pairs: int = 3  # compared rows needed
+
+
+@dataclass(frozen=True, slots=True)
+class Handover:
+    track_id: int  # the newer id, renamed to `original_track`
+    original_track: int
+    overlap_s: float
+    distance_m: float  # median while both lived (NaN: feet never mapped)
+    iou: float  # median image-box overlap while both lived
+
+
+def find_handovers(
+    table: TrackTable,
+    summaries: dict[int, TrackSummary],
+    teams: dict[int, int],
+    cfg: HandoverConfig | None = None,
+) -> list[Handover]:
+    """Pairs where a second id took over a player before the first id ended.
+
+    Stitching never joins tracks that overlap in time, so without this the player keeps
+    the newer id and the original id is lost (or worse, joined to someone else later).
+    """
+    cfg = cfg or HandoverConfig()
+    ids = table["track_id"].astype(np.int64)
+    times = table["time_s"]
+    xy = np.column_stack([table["x_m"], table["y_m"]])
+    boxes = np.column_stack([table["x1"], table["y1"], table["x2"], table["y2"]])
+    rows_of = {int(k): np.flatnonzero(ids == k) for k in np.unique(ids)}
+    found: list[Handover] = []
+    for b, sb in summaries.items():
+        for a, sa in summaries.items():
+            if a == b or teams.get(a, NO_TEAM) != teams.get(b, NO_TEAM):
+                continue
+            overlap = sa.end_s - sb.start_s
+            if not (0 <= overlap <= cfg.max_overlap_s):
+                continue
+            if sb.start_s <= sa.start_s or sb.end_s <= sa.end_s:
+                continue  # b must start later and outlive a
+            pairs = _overlap_pairs(rows_of[a], rows_of[b], sb.start_s, times, cfg)
+            if pairs is None:
+                continue
+            old, new = pairs
+            dist = np.linalg.norm(xy[old] - xy[new], axis=1)
+            dist = dist[~np.isnan(dist)]
+            median_m = float(np.median(dist)) if len(dist) else float("nan")
+            iou = float(np.median(_iou(boxes[old], boxes[new])))
+            if median_m <= cfg.max_distance_m or iou >= cfg.min_iou:
+                found.append(Handover(b, a, overlap, median_m, iou))
+    return _one_to_one(found)
+
+
+def _overlap_pairs(
+    old: IntArray, new: IntArray, new_start_s: float, times: FloatArray, cfg: HandoverConfig
+) -> tuple[IntArray, IntArray] | None:
+    """Rows of the old id after the new id appears, each with the new id's nearest row."""
+    old = old[times[old] >= new_start_s - cfg.max_time_offset_s]
+    if len(old) == 0 or len(new) < 2:
+        return None
+    new = new[np.argsort(times[new], kind="stable")]
+    new_t = times[new]
+    idx = np.clip(np.searchsorted(new_t, times[old]), 1, len(new_t) - 1)
+    left_closer = np.abs(times[old] - new_t[idx - 1]) <= np.abs(times[old] - new_t[idx])
+    nearest = np.where(left_closer, idx - 1, idx)
+    near = np.abs(new_t[nearest] - times[old]) <= cfg.max_time_offset_s
+    if near.sum() < cfg.min_pairs:
+        return None
+    return old[near], new[nearest[near]]
+
+
+def _iou(a: FloatArray, b: FloatArray) -> FloatArray:
+    """Row-wise intersection over union of two (N, 4) xyxy box arrays."""
+    wh = np.clip(np.minimum(a[:, 2:], b[:, 2:]) - np.maximum(a[:, :2], b[:, :2]), 0, None)
+    inter = wh[:, 0] * wh[:, 1]
+    union = _area(a) + _area(b) - inter
+    return np.where(union > 0, inter / np.where(union > 0, union, 1), 0.0)
+
+
+def _area(boxes: FloatArray) -> FloatArray:
+    return np.asarray((boxes[:, 2] - boxes[:, 0]) * (boxes[:, 3] - boxes[:, 1]))
+
+
+def _one_to_one(found: list[Handover]) -> list[Handover]:
+    """Each id hands over to at most one id and takes over from at most one: best overlap wins."""
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+    kept: list[Handover] = []
+    for h in sorted(found, key=lambda h: -h.iou):
+        if h.original_track in used_old or h.track_id in used_new:
+            continue
+        used_old.add(h.original_track)
+        used_new.add(h.track_id)
+        kept.append(h)
+    return kept
+
+
+def merge_handovers(table: TrackTable, handovers: list[Handover]) -> TrackTable:
+    """Give each newer id its original id (following chains); keep the original's rows
+    where both have a box in the same frame."""
+    if not handovers:
+        return table
+    parent = {h.track_id: h.original_track for h in handovers}
+
+    def root(tid: int) -> int:
+        while tid in parent:
+            tid = parent[tid]
+        return tid
+
+    ids = table["track_id"].astype(np.int64)
+    frames = table["frame"].astype(np.int64)
+    new_ids = np.array([root(int(i)) for i in ids], dtype=np.int64)
+    # Where two rows of one person share a frame, keep the row of the original id.
+    not_original = ids != new_ids
+    order = np.lexsort((not_original, frames, new_ids))
+    key = np.column_stack([new_ids[order], frames[order]])
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (key[1:] != key[:-1]).any(axis=1)
+    keep = np.zeros(len(table), dtype=bool)
+    keep[order[first]] = True
+    return table.with_columns(track_id=new_ids.astype(np.float64)).filter(keep)

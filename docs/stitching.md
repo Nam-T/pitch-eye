@@ -3,13 +3,23 @@
 `pitch-eye clean` biến track thô của tracker thành từng cầu thủ (`player_track`):
 
 ```
-track thô → phân đội → cắt chỗ tráo ID → phân đội lại → gộp box trùng → đọc ngoại hình từ video → nối theo bậc
+track thô → phân đội → cắt chỗ tráo ID → phân đội lại → gộp box trùng → trả ID gốc (bàn giao) → đọc ngoại hình từ video → nối theo bậc
 ```
 
 ```bash
 uv run pitch-eye clean outputs/tracks.csv --video <video>   # có so ngoại hình (nên dùng)
 uv run pitch-eye clean outputs/tracks.csv                    # không có video: chỉ nối mất hình <= 3s
 ```
+
+## 0. Tracking theo đội (`tracker.py`, trước `clean`)
+`pitch-eye detect` chạy YOLO một lần và lưu mọi box trong sân cùng màu thân áo (`outputs/detections.npz`). `pitch-eye track` học hai màu bib từ chính các box đó rồi chạy ByteTrack, chỉ mất vài giây nên có thể chỉnh và chạy lại thoải mái.
+
+ByteTrack thường chỉ ghép theo độ chồng box. Trên video mẫu, khi một track vừa mất hình, nó nhiều lần "sống lại" trên cầu thủ đội kia đứng đúng chỗ đó (giây ~24: track 4 vàng nhảy sang cầu thủ đỏ; giây ~51: track 100 vàng nhảy sang cầu thủ đỏ 13). Vì vậy tracker được sửa thành team-aware:
+- Mỗi box có nhãn kit: đội 0, đội 1, không bib (sat <= 0.05, hoặc áo có màu nhưng xa cả hai bib hơn 1.5 x `max_distance`), hoặc không rõ (bóng tối, quay lưng, bị che).
+- Mỗi track nhớ 90 phiếu kit gần nhất (~3s). Khi có >= 10 phiếu và >= 80% cùng một kit, kit của track được coi là **đã rõ**.
+- Track đã rõ kit **không bao giờ** được ghép với box có kit rõ và khác (ở cả vòng ghép box mạnh và vòng box yếu). Box "không rõ" vẫn ghép được, nên cầu thủ quay lưng hay đứng trong bóng không bị mất ID.
+
+`split.py` vẫn chạy trong `clean` làm lưới an toàn cho các cú nhảy lọt qua (ví dụ track mới chưa đủ phiếu).
 
 ## 1. Phân đội (`teams.py`)
 k-means 2 cụm trên màu thân áo (Lab a, b). Track chỉ thuộc một đội khi màu **đủ gần** màu bib đội đó (<= 0.6 x khoảng cách giữa hai màu bib). Áo màu khác (thủ môn áo xanh dương) → `team = -1`, không bị ép vào đội gần nhất. Thủ môn cũng là người cần nối, nên gán sai đội làm thủ môn bị đổi ID (hai đoạn khác đội thì không bao giờ nối).
@@ -29,6 +39,20 @@ Giới hạn: tráo giữa hai người **cùng đội** chưa cắt được; t
 Khi có người đi ngang trước mặt cầu thủ, detector lúc vẽ một box to bao cả hai, lúc vẽ box riêng cho cầu thủ, và tracker cấp ID mới cho box thứ hai. Hai ID **thay phiên nhau trên CÙNG một người** (video mẫu: cầu thủ 5 lúc là 5, lúc là 72). Track ngắn (<= 10s), cùng đội, luôn ở gần (trung vị <= 2.5m) một track dài hơn và **hiếm khi có mặt cùng frame** với nó (<= 30% frame) → gộp vào track đó; frame có cả hai thì bỏ box trùng.
 
 Hai đồng đội chạy cạnh nhau thì khác: cả hai được detect trong cùng frame (> 90%), nên không bị gộp. Video mẫu: 4 box trùng (44/72 đo được 11% frame chung, các cặp đồng đội gần nhau 74–100%).
+
+## 3b. Trả về ID gốc khi bị bàn giao (`duplicates.py`, `find_handovers`)
+Tracker đôi khi cấp ID mới cho một cầu thủ **trong khi ID cũ vẫn còn sống**, rồi ID cũ tắt và ID mới đi tiếp. Bước nối không bao giờ nối hai đoạn chồng nhau về thời gian, nên trước đây cầu thủ mất luôn ID gốc, còn đoạn mới thì bị nối nhầm vào người khác. Ví dụ ở video mẫu: lúc 34.8s track 147 nhận cầu thủ đang mang ID 42, và chuỗi của cầu thủ 4 "cướp" lấy đoạn đó.
+
+Luật: đoạn B bắt đầu trong lúc A còn sống, A tắt trong vòng <= 2s sau đó, B sống lâu hơn A, cùng đội, và trong lúc cả hai cùng sống thì hai box là một người. Khi đó B **đổi về ID của A**; frame nào có cả hai thì giữ box của ID gốc. Bàn giao nối tiếp (A→B→C) đều về A; mỗi ID nhận/bàn giao nhiều nhất một lần (box trùng nhau nhất thắng).
+
+"Cùng một người" nghĩa là thỏa **một trong hai** điều kiện:
+
+| Cách đo (trung vị lúc cùng sống) | Cùng người (xem ảnh) | Khác người (xem ảnh) | Ngưỡng |
+|---|---|---|---|
+| Khoảng cách trên sân | 0.07–0.48m | >= 1.2m | <= 0.6m |
+| IoU box trên ảnh | 0.49–0.82 | <= 0.32 | >= 0.45 |
+
+Cần IoU vì ở biên xa, khi chân cầu thủ bị người khác che thì box co lại và điểm chân nhảy đi hàng mét. Ca giây 51 ở video mẫu: cầu thủ 13 lệch 4.3m trên sân nhưng IoU 0.54.
 
 ## 4. Ngoại hình (`appearance.py`)
 Histogram màu Lab của **tay áo trong (phần ngoài bib), quần, tất/ống chân, giày**, bỏ pixel cỏ, cân bằng sáng CLAHE. Lấy mẫu mọi box rõ (không chạm box khác, conf >= 0.5, cao >= 60px) mỗi 5 frame trong **một lượt đọc video**; mỗi track gộp từ 70% crop nét nhất. < 6 crop → không biết ngoại hình.
@@ -55,15 +79,17 @@ Histogram màu Lab của **tay áo trong (phần ngoài bib), quần, tất/ốn
 - Mỗi bậc ghép một-một toàn cục (Hungarian), trên các chuỗi đã nối ở bậc trước; ngoại hình chuỗi gộp từ mọi đoạn.
 - Hai track có mặt cùng lúc không bao giờ bị nối (là hai người).
 - Sai số vị trí 3m: ở sát khung thành lưới che chân, điểm chân lệch (thủ môn "đứng sau vạch" -1.2m).
-- Track rác: < 1s hoặc conf trung bình < 0.5.
+- Track rác: < 1s, hoặc conf trung bình < 0.5, hoặc **ngắn <= 3s mà conf < 0.6**. Ở video mẫu, track ngắn có conf thấp là box ôm hai người cùng lúc (bib vàng và đỏ chung một box). Nối nó vào chuỗi sẽ đưa ID của người này sang người kia (ca cầu thủ 4 lúc 25s). Track ngắn thật (cầu thủ đứng sau lưới) có conf >= 0.65.
 - **Người ngoài biên** (cổ vũ, dự bị khởi động): < 50% thời gian trong vạch sân (dung sai 0.5m) → bỏ, ghi vào `sideline_tracks`.
 
 Nguyên tắc: **nối nhầm tệ hơn bỏ sót**. Nối nhầm gộp số liệu hai người; bỏ sót thì sửa ở bước gán tên thủ công. Ngưỡng medium/long được siết sau khi xem ảnh: mọi link dài đúng người có khoảng cách <= 0.21, một link sai ở 0.254; một link medium sai ở 0.353.
 
 ## Đọc kết quả
-`clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. `.meta.json` lưu `splits`, `duplicates`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
+`clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. `.meta.json` lưu `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
 
-Video mẫu (2 phút): 14 chuỗi chính phủ > 80s = đúng 6 cầu thủ bib + 1 thủ môn mỗi đội, **hai thủ môn mỗi người một ID** (phủ 113s và 125s / 128s); 13/14 chuỗi phủ >= 100s. Còn 9 mảnh ngắn (< 30s) cho bước gán tên.
+Video mẫu (2 phút), sau khi tracking theo đội và trả về ID gốc: 153 track → **22 ID cho 14 người**; 13 chuỗi phủ >= 96s, hai thủ môn mỗi người một ID (112s và 124s / 128s). Đội đỏ không lúc nào quá 6 người; đội vàng chỉ có 12 frame (9–10s) vượt quá. Các ca đã kiểm tra bằng mắt: giây 24 (17→49), giây 30 (11→49), giây 51 (13→148), cầu thủ 4 lúc 25s, cầu thủ 8 lúc 35s đều giữ đúng ID.
+
+Còn lại: đoạn mất detect hẳn (ví dụ 12.5–18s ở góc xa không có box nào) để trống. Một số chuỗi vàng (2, 5) vẫn đứt thành 2–3 mảnh và chờ bước gán tên.
 
 ## Kiểm tra bằng mắt
 Số liệu không thay được việc xem ảnh: khi đổi ngưỡng, cắt crop hai bên mỗi link / mỗi lần cắt và xem. Mọi ngưỡng ở đây đã được chỉnh theo cách đó.

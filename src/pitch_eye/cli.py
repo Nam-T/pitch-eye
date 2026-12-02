@@ -189,10 +189,9 @@ def _add_pitch_args(parser: argparse.ArgumentParser, *, fallback: str) -> None:
     group.add_argument("--goal-width", type=float, default=None, help="Goal width (m)")
 
 
-def _cmd_track(args: argparse.Namespace) -> int:
+def _cmd_detect(args: argparse.Namespace) -> int:
     from pitch_eye.detection.detector import PlayerDetector
-    from pitch_eye.tracking import TracksCsvWriter, track_video
-    from pitch_eye.viz.annotate import compose_frame, marks_from_tracks
+    from pitch_eye.tracking.pipeline import detect_video
 
     calib = load_calibration(args.calibration)
     detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf)
@@ -200,53 +199,61 @@ def _cmd_track(args: argparse.Namespace) -> int:
     end_s = args.end if args.end is not None else info.duration_s
     total = max(1, round((end_s - args.start) * info.fps / args.stride))
     print(
-        f"Tracking {args.video.name} [{args.start:.0f}s-{end_s:.0f}s], ~{total} frames, "
+        f"Detecting {args.video.name} [{args.start:.0f}s-{end_s:.0f}s], ~{total} frames, "
         f"imgsz {args.imgsz}, device {detector.device}"
     )
-
-    video_writer: cv2.VideoWriter | None = None
     t0 = time.perf_counter()
-    n = 0
-    track_ids: set[int] = set()
-    try:
-        with TracksCsvWriter(args.out) as csv_writer:
-            for ft in track_video(
-                args.video, calib, detector, start_s=args.start, end_s=args.end, stride=args.stride
-            ):
-                csv_writer.write(ft)
-                track_ids.update(int(t) for t in ft.tracks.track_id)
-                if args.video_out is not None:
-                    frame = compose_frame(
-                        ft.frame.image, calib.template, marks_from_tracks(ft.tracks, ft.pitch_xy)
-                    )
-                    if video_writer is None:
-                        args.video_out.parent.mkdir(parents=True, exist_ok=True)
-                        h, w = frame.shape[:2]
-                        video_writer = cv2.VideoWriter(
-                            str(args.video_out),
-                            cv2.VideoWriter.fourcc(*"mp4v"),
-                            info.fps / args.stride,
-                            (w, h),
-                        )
-                        if not video_writer.isOpened():
-                            raise OSError(f"Cannot open video writer: {args.video_out}")
-                    video_writer.write(frame)
-                n += 1
-                if n % 30 == 0 or n == total:
-                    fps = n / (time.perf_counter() - t0)
-                    print(
-                        f"  {n}/{total} frames, {fps:.1f} fps, on pitch: {len(ft.tracks)} "
-                        f"(raw {ft.n_raw_detections}), track ids so far: {len(track_ids)}",
-                        flush=True,
-                    )
-    finally:
-        if video_writer is not None:
-            video_writer.release()
 
-    print(f"Done: {n} frames in {time.perf_counter() - t0:.0f}s, {len(track_ids)} track ids")
-    print(f"  tracks: {args.out}")
-    if args.video_out is not None:
-        print(f"  video:  {args.video_out}")
+    def progress(n: int, n_raw: int) -> None:
+        if n % 60 == 0 or n == total:
+            fps = n / (time.perf_counter() - t0)
+            eta = (total - n) / fps if fps > 0 else 0.0
+            print(
+                f"  {n}/{total} frames, {fps:.1f} fps, raw {n_raw}, ~{eta / 60:.0f} min left",
+                flush=True,
+            )
+
+    cache = detect_video(
+        args.video,
+        calib,
+        detector,
+        start_s=args.start,
+        end_s=args.end,
+        stride=args.stride,
+        progress=progress,
+    )
+    cache.save(args.out)
+    print(
+        f"Done: {len(cache.frame_index)} frames, {len(cache)} on-pitch detections "
+        f"in {time.perf_counter() - t0:.0f}s -> {args.out}"
+    )
+    return 0
+
+
+def _cmd_track(args: argparse.Namespace) -> int:
+    from pitch_eye.detection.cache import DetectionCache
+    from pitch_eye.tracking.pipeline import (
+        TracksCsvWriter,
+        team_model_from_detections,
+        track_detections,
+    )
+
+    calib = load_calibration(args.calibration)
+    cache = DetectionCache.load(args.detections)
+    team_model = None
+    if not args.no_teams:
+        team_model = team_model_from_detections(cache)
+        print(f"Bib colors: {team_model.names[0]} / {team_model.names[1]} (team-aware matching)")
+    t0 = time.perf_counter()
+    track_ids: set[int] = set()
+    with TracksCsvWriter(args.out) as writer:
+        for ft in track_detections(cache, calib, team_model):
+            writer.write(ft)
+            track_ids.update(int(t) for t in ft.tracks.track_id)
+    print(
+        f"Tracked {len(cache.frame_index)} frames in {time.perf_counter() - t0:.0f}s: "
+        f"{len(track_ids)} track ids -> {args.out}"
+    )
     return 0
 
 
@@ -255,7 +262,12 @@ def _cmd_clean(args: argparse.Namespace) -> int:
 
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
     from pitch_eye.tracking.appearance import sample_rows, track_appearance
-    from pitch_eye.tracking.duplicates import find_duplicates, fold_duplicates
+    from pitch_eye.tracking.duplicates import (
+        find_duplicates,
+        find_handovers,
+        fold_duplicates,
+        merge_handovers,
+    )
     from pitch_eye.tracking.split import split_tracks
     from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
     from pitch_eye.tracking.table import TrackTable, summarize_tracks
@@ -286,6 +298,17 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         table = fold_duplicates(table, duplicates)
         summaries = summarize_tracks(table, pitch)
         teams = {tid: teams[tid] for tid in summaries}  # hosts keep their team
+    handovers = find_handovers(table, summaries, teams)
+    for h in handovers:
+        print(
+            f"  track {h.track_id} took over track {h.original_track}'s player "
+            f"({h.overlap_s:.1f}s together, {h.distance_m:.2f}m apart, "
+            f"box overlap {h.iou:.2f}): back to {h.original_track}"
+        )
+    if handovers:
+        table = merge_handovers(table, handovers)
+        summaries = summarize_tracks(table, pitch)
+        teams = {tid: teams[tid] for tid in summaries}
     appearance: dict[int, FloatArray] = {}
     if args.video is None:
         print("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
@@ -318,6 +341,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         ],
         "splits": [dataclasses.asdict(cut) for cut in splits],
         "duplicates": [dataclasses.asdict(dup) for dup in duplicates],
+        "handovers": [dataclasses.asdict(h) for h in handovers],
         "junk_tracks": result.junk,
         "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
@@ -331,6 +355,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         f"{len(summaries)} track ids -> {len(players)} players "
         f"({len(result.junk)} junk, {len(result.sideline)} sideline removed, "
         f"{len(splits)} ID switches cut, {len(duplicates)} duplicate boxes folded, "
+        f"{len(handovers)} handovers merged, "
         f"{len(result.links)} fragments joined)"
     )
     for team, members in sorted(by_team.items()):
@@ -418,17 +443,25 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_pitch_args(p_refit, fallback="the value stored in the calibration file")
     p_refit.set_defaults(func=_cmd_refit)
 
-    p_trk = sub.add_parser("track", help="Detect and track players, export pitch positions")
-    p_trk.add_argument("video", type=Path)
+    p_det = sub.add_parser("detect", help="Run YOLO on the video, save on-pitch detections")
+    p_det.add_argument("video", type=Path)
+    p_det.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
+    p_det.add_argument("--weights", type=Path, default=Path("weights/yolo26m.pt"))
+    p_det.add_argument("-o", "--out", type=Path, default=Path("outputs/detections.npz"))
+    p_det.add_argument("--start", type=float, default=0.0, help="Start time (s)")
+    p_det.add_argument("--end", type=float, default=None, help="End time (s)")
+    p_det.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
+    p_det.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
+    p_det.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
+    p_det.set_defaults(func=_cmd_detect)
+
+    p_trk = sub.add_parser("track", help="Track saved detections (seconds), export pitch positions")
+    p_trk.add_argument("detections", type=Path, nargs="?", default=Path("outputs/detections.npz"))
     p_trk.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
-    p_trk.add_argument("--weights", type=Path, default=Path("weights/yolo26m.pt"))
     p_trk.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks.csv"))
-    p_trk.add_argument("--video-out", type=Path, default=None, help="Annotated video (.mp4)")
-    p_trk.add_argument("--start", type=float, default=0.0, help="Start time (s)")
-    p_trk.add_argument("--end", type=float, default=None, help="End time (s)")
-    p_trk.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
-    p_trk.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
-    p_trk.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
+    p_trk.add_argument(
+        "--no-teams", action="store_true", help="Plain ByteTrack (tracks may jump between teams)"
+    )
     p_trk.set_defaults(func=_cmd_track)
 
     p_cln = sub.add_parser("clean", help="Split teams by bib color, drop junk, join fragments")

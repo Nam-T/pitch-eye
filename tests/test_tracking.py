@@ -5,7 +5,10 @@ import pytest
 
 from pitch_eye.calibration import PitchTemplate
 from pitch_eye.detection import PERSON_CLASS, Detections, points_in_mask
+from pitch_eye.detection.cache import DetectionCache, DetectionCacheBuilder
 from pitch_eye.tracking import PlayerTracker
+from pitch_eye.tracking.teams import TeamModel
+from pitch_eye.tracking.tracker import NO_BIB_KIT, UNKNOWN_KIT, detection_kits
 from pitch_eye.viz.annotate import Marks, compose_frame, draw_radar, marks_from_tracks, track_color
 
 
@@ -42,7 +45,7 @@ def test_tracker_keeps_ids_for_moving_players() -> None:
     seen: list[list[int]] = []
     for t in range(20):
         dets = _dets([[100 + 3 * t, 100, 140 + 3 * t, 200], [500 - 2 * t, 300, 540 - 2 * t, 400]])
-        tracks = tracker.update(dets)
+        tracks = tracker.update(dets).tracks
         seen.append(sorted(int(i) for i in tracks.track_id))
     stable = seen[5:]
     assert all(len(ids) == 2 for ids in stable)
@@ -52,7 +55,7 @@ def test_tracker_keeps_ids_for_moving_players() -> None:
 
 def test_tracker_handles_empty_frames() -> None:
     tracker = PlayerTracker(fps=30)
-    assert len(tracker.update(Detections.empty())) == 0
+    assert len(tracker.update(Detections.empty()).tracks) == 0
 
 
 def test_tracker_rejects_bad_fps() -> None:
@@ -89,3 +92,87 @@ def test_detector_requires_existing_weights(tmp_path: Path) -> None:
 def test_marks_validates_lengths() -> None:
     with pytest.raises(ValueError):
         Marks(np.zeros((2, 4)), np.zeros((2, 2)), ["a"], [(0, 0, 0), (0, 0, 0)])
+
+
+_YELLOW, _RED = (0.0, 60.0), (60.0, 30.0)
+_TEAMS = TeamModel(
+    centers_ab=np.array([_YELLOW, _RED]),
+    names=("yellow", "red"),
+    colors_bgr=((0, 255, 255), (0, 0, 255)),
+    max_distance=20.0,
+)
+
+
+def _torso(*kits: tuple[float, float] | None) -> np.ndarray:
+    """Torso features (sat, a, b): a bib color, or None for a dark no-bib shirt."""
+    return np.array([[0.6, *ab] if ab else [0.0, np.nan, np.nan] for ab in kits])
+
+
+def test_detection_kits_labels_bibs_no_bib_and_unknown() -> None:
+    torso = np.array(
+        [
+            [0.6, 2.0, 58.0],  # yellow
+            [0.6, 57.0, 33.0],  # red
+            [0.6, -40.0, -40.0],  # colored but far from both bibs: keeper kit
+            [0.01, np.nan, np.nan],  # no color at all
+            [0.15, 0.0, 60.0],  # some color, not enough to read
+        ]
+    )
+    assert detection_kits(torso, _TEAMS).tolist() == [0, 1, NO_BIB_KIT, NO_BIB_KIT, UNKNOWN_KIT]
+
+
+def _handover_ids(team_model: TeamModel | None) -> tuple[set[int], set[int]]:
+    """A red player is lost for a moment; a yellow player steps into the same spot.
+
+    The jump seen on the real match: plain ByteTrack revives the lost red track on the
+    yellow player, who then carries the red player's id.
+    """
+    tracker = PlayerTracker(fps=30, team_model=team_model)
+    red_ids: set[int] = set()
+    yellow_ids: set[int] = set()
+    for t in range(60):
+        if t < 30:
+            dets, kit, ids = _dets([[200.0, 100, 240, 200]]), _RED, red_ids
+        elif t < 35:
+            continue  # nobody detected
+        else:
+            dets, kit, ids = _dets([[203.0, 101, 243, 201]]), _YELLOW, yellow_ids
+        ids.update(int(i) for i in tracker.update(dets, _torso(kit)).tracks.track_id)
+    return red_ids, yellow_ids
+
+
+def test_plain_tracker_jumps_between_kits() -> None:
+    red, yellow = _handover_ids(None)
+    assert red & yellow  # documents the failure the team-aware tracker fixes
+
+
+def test_team_aware_tracker_never_gives_one_id_to_both_kits() -> None:
+    red, yellow = _handover_ids(_TEAMS)
+    assert red and yellow and not red & yellow
+
+
+def test_detection_cache_round_trip(tmp_path: Path) -> None:
+    builder = DetectionCacheBuilder("match.mp4", 29.97)
+    builder.add(0, 0.0, _dets([[0, 0, 10, 20], [5, 5, 15, 25]]), _torso(_YELLOW, None))
+    builder.add(1, 0.033, Detections.empty(), np.empty((0, 3)))
+    builder.add(2, 0.067, _dets([[1, 1, 11, 21]], conf=0.4), _torso(_RED))
+    path = tmp_path / "dets.npz"
+    builder.build().save(path)
+    cache = DetectionCache.load(path)
+    frames = list(cache.iter_frames())
+    assert [f[0] for f in frames] == [0, 1, 2]
+    assert [len(f[2]) for f in frames] == [2, 0, 1]
+    np.testing.assert_allclose(frames[2][2].confidence, [0.4], atol=1e-6)
+    np.testing.assert_allclose(frames[2][3], _torso(_RED), atol=1e-5)
+    assert cache.video == "match.mp4" and cache.fps == pytest.approx(29.97)
+
+
+def test_keeper_track_survives_frames_read_as_a_bib() -> None:
+    """A keeper's kit sometimes reads as a bib color; that must not cut the keeper's track."""
+    tracker = PlayerTracker(fps=30, team_model=_TEAMS)
+    ids: set[int] = set()
+    for t in range(60):
+        kit = _RED if t % 4 == 0 else None
+        out = tracker.update(_dets([[200.0 + t, 100, 240 + t, 200]]), _torso(kit))
+        ids.update(int(i) for i in out.tracks.track_id)
+    assert len(ids) == 1
