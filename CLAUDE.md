@@ -36,7 +36,7 @@ uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đ�
 - `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập, team-aware: track đã rõ màu bib không bao giờ khớp sang box màu khác), `pipeline.py` (`detect_video` → `team_model_from_detections` → `track_detections`), ghi CSV
   - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `appearance.py` ngoại hình ngoài bib (tay áo trong, quần, tất, giày) để nhận lại người, `split.py` cắt track khi tracker nhảy sang người đội kia (phiếu màu bib từng frame), cắt chỗ track sống lại sau mất hình >= 0.5s, đội theo phiếu frame đứng riêng (`vote_teams`), `duplicates.py` gộp box trùng (hai ID thay phiên trên một người) + trả ID gốc khi ID mới chiếm cầu thủ trước lúc ID cũ tắt (`find_handovers`), `stitch.py` bỏ rác/người ngoài biên + nối đoạn theo bậc khoảng mất hình (tốt nhất trước, rồi nhìn lại từng mối nối bằng ngoại hình cả chuỗi trước/sau và gỡ mối sai), `clean.py` ghép toàn bộ luồng `clean` (`clean_tracks`), `smooth.py` làm mượt đường đi (Kalman + RTS, nhiễu theo khoảng cách camera, bỏ điểm nhảy vô lý; giữ `x_m_raw`, thêm `speed_mps`), `fill.py` điền vị trí lúc cầu thủ trên sân không detect được (cột `filled`: 0 đo, 1 nội suy, 2 giữ vị trí), `identity.py` kho ảnh cầu thủ: học LDA từ các chuỗi dài của chính trận, rà ngược từng đoạn và nhận lại mảnh lẻ
 - `viz/`: `Marks` + `compose_frame` (box, nhãn, minimap góc trên trái), `render.py` vẽ lại video từ bảng track
-- `analytics/`: `stats.py` quãng đường / tốc độ / vùng tốc độ / nước rút (tốc độ max = tốt nhất trong 1s), `heatmap.py`, `shape.py` vị trí trung bình + dài/rộng đội hình, `report.py` ghi CSV/JSON/PNG/report.html. Chi tiết: `docs/analytics.md`
+- `analytics/`: `stats.py` quãng đường / tốc độ / vùng tốc độ / nước rút (tốc độ max = tốt nhất trong 1s), `heatmap.py`, `shape.py` vị trí trung bình + dài/rộng đội hình, `report.py` ghi CSV/JSON/PNG/report.html. Chi tiết: `docs/en/analytics.md`
 - `viz/plots.py`: ảnh sân nhìn từ trên (heatmap, vị trí trung bình)
 
 ## Stack
@@ -53,17 +53,17 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Có các sân bên cạnh trong khung hình: dùng `pitch_mask` để bỏ người ngoài sân.
 
 ## Tài liệu
-Tiếng Anh là bản chính (`README.md`, `docs/*.md`), bản tiếng Việt cạnh bên (`README.vi.md`, `docs/*.vi.md`). Sửa nội dung thì cập nhật CẢ HAI bản; link trong bản `.vi.md` trỏ sang bản `.vi.md`.
-- `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
-- `docs/analytics.md`: các số đo, cách tính và giới hạn. Đổi cách tính trong `analytics/` thì cập nhật file này.
-- `docs/stitching.md`: luật nối track, ngưỡng ngoại hình và số đo đằng sau. Đổi ngưỡng/luật trong `stitch.py` thì cập nhật file này.
+Tiếng Anh là bản chính (`README.md`, `docs/en/`), bản tiếng Việt cùng tên file (`README.vi.md`, `docs/vi/`). Sửa nội dung thì cập nhật CẢ HAI bản; link trong bản tiếng Việt trỏ sang bản tiếng Việt. Ảnh/video demo dùng chung ở `docs/media/`.
+- `docs/en/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
+- `docs/en/analytics.md`: các số đo, cách tính và giới hạn. Đổi cách tính trong `analytics/` thì cập nhật file này.
+- `docs/en/stitching.md`: luật nối track, ngưỡng ngoại hình và số đo đằng sau. Đổi ngưỡng/luật trong `stitch.py` thì cập nhật file này.
 
 ## Detect / tracking
 - Weights đặt ở `weights/` (gitignore), mặc định `weights/yolo26m.pt` (Ultralytics chính thức). Code không tự tải weights.
 - Ultralytics bị tắt auto-install/download (`YOLO_AUTOINSTALL=false`, `YOLO_OFFLINE=true`): thêm dependency qua `pyproject.toml` + `uv`.
 - `imgsz` 1920 là điểm cân bằng: 3840 chỉ thêm ~1 người mà chậm 4.5x. Tốc độ ~8.5 fps trên M4 Pro (MPS).
 - Lọc người ngoài sân bằng foot point trong `pitch_mask` (margin 1.5m) TRƯỚC khi track.
-- ID bị tách khi cầu thủ bị che, chen nhau ở khung thành hoặc ra khỏi sân. Đội có THAY NGƯỜI giữa trận, bib KHÔNG có số, có người ra uống nước rồi vào lại, có người cổ vũ ở biên: `clean` nối theo bậc khoảng mất hình, mất hình càng lâu càng đòi ngoại hình giống chặt. Nối nhầm tệ hơn bỏ sót. Không ai biến mất giữa sân: mất và hiện lại trong sân (cách vạch >= 2m, <= 10s) thì nối theo vị trí, ngoại hình chỉ xếp hạng. Chi tiết + số đo: `docs/stitching.md`.
+- ID bị tách khi cầu thủ bị che, chen nhau ở khung thành hoặc ra khỏi sân. Đội có THAY NGƯỜI giữa trận, bib KHÔNG có số, có người ra uống nước rồi vào lại, có người cổ vũ ở biên: `clean` nối theo bậc khoảng mất hình, mất hình càng lâu càng đòi ngoại hình giống chặt. Nối nhầm tệ hơn bỏ sót. Không ai biến mất giữa sân: mất và hiện lại trong sân (cách vạch >= 2m, <= 10s) thì nối theo vị trí, ngoại hình chỉ xếp hạng. Chi tiết + số đo: `docs/en/stitching.md`.
 - Mỗi đội 7 người trên sân, thủ môn tính cả. Thủ môn video mẫu KHÔNG mặc bib (áo xanh dương / navy) → `team = -1`; áo có màu nhưng xa màu bib cũng là -1, không ép vào đội.
 - Màu đội chỉ tin từ frame cầu thủ đứng tách riêng; thiếu bằng chứng thì `team = -3` (chưa chắc), bước nối quyết định và ghi ngược. Không ép kết luận trên bằng chứng yếu.
 - Ánh sáng thay đổi theo vị trí trên sân (vùng tối, chói gần camera) làm ngoại hình đổi nhiều hơn khác biệt giữa hai đồng đội: không dùng ngoại hình một mình để cắt track; mọi ngưỡng đã kiểm tra bằng mắt trên crop.

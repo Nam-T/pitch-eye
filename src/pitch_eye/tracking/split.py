@@ -17,7 +17,7 @@ Why bib votes and not the inner-shirt appearance: on the same match, the largest
 before/after appearance change was the SAME player running from a lit into a dark part
 of the pitch. Lighting moves the appearance more than a teammate does, so appearance
 alone cannot cut a track safely. Switches between teammates are left to manual naming.
-See docs/stitching.md.
+See docs/en/stitching.md.
 """
 
 from __future__ import annotations

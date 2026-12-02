@@ -1,6 +1,6 @@
 # Calibration: clicking pitch landmarks
 
-English | [Tiếng Việt](calibration.vi.md)
+English | [Tiếng Việt](../vi/calibration.md)
 
 Calibration tells the tool **which position on the pitch (in metres) each image pixel corresponds to**, and corrects the GoPro lens distortion. It only needs to be done **once per camera setup**. Videos recorded in the same session, with the camera not moved, share a single `calibration.json` file.
 

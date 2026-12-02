@@ -1,6 +1,6 @@
 """Raw tracks -> one id per player: the steps of `pitch-eye clean`, in order.
 
-See docs/stitching.md for every rule and the measurements behind it.
+See docs/en/stitching.md for every rule and the measurements behind it.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # Phân tích (analytics)
 
-[English](analytics.md) | Tiếng Việt
+[English](../en/analytics.md) | Tiếng Việt
 
 `pitch-eye analyze` đọc `tracks_clean.csv` (sau `clean`) của phiên (`outputs/<ngày>/<tên video>/`) và ghi vào `analysis/` trong phiên:
 

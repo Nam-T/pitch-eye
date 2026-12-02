@@ -1,6 +1,6 @@
 # Nối track (stitching): cùng một người sau khi mất hình
 
-[English](stitching.md) | Tiếng Việt
+[English](../en/stitching.md) | Tiếng Việt
 
 `pitch-eye clean` biến track thô của tracker thành từng cầu thủ (`player_track`):
 

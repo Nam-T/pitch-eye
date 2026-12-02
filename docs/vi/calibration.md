@@ -1,6 +1,6 @@
 # Calibration: click mốc sân
 
-[English](calibration.md) | Tiếng Việt
+[English](../en/calibration.md) | Tiếng Việt
 
 Calibration là bước cho tool biết **mỗi pixel trong ảnh ứng với vị trí nào trên sân (mét)**, đồng thời sửa méo ống kính GoPro. Chỉ cần làm **một lần cho mỗi lần đặt camera**. Các video quay cùng buổi, camera không bị xê dịch, dùng chung một file `calibration.json`.
 

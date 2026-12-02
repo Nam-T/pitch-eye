@@ -1,6 +1,6 @@
 # Track stitching: the same person after a lost detection
 
-English | [Tiếng Việt](stitching.vi.md)
+English | [Tiếng Việt](../vi/stitching.md)
 
 `pitch-eye clean` turns the tracker's raw tracks into one track per player (`player_track`):
 

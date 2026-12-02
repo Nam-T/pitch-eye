@@ -1,6 +1,6 @@
 # Analytics
 
-English | [Tiếng Việt](analytics.vi.md)
+English | [Tiếng Việt](../vi/analytics.md)
 
 `pitch-eye analyze` reads the session's `tracks_clean.csv` (produced by `clean`) in `outputs/<date>/<video>/` and writes its results to `analysis/` in the same session:
 
