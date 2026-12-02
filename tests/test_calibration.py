@@ -156,3 +156,34 @@ def test_render_helpers_shapes() -> None:
     assert mask.shape == (SIZE[1], SIZE[0]) and mask.max() == 255
     top = top_down_view(image, truth, TEMPLATE, px_per_m=10, margin_m=1)
     assert top.shape[:2] == (320, 520)
+
+
+def test_far_outside_points_project_to_nan_not_inf() -> None:
+    """Regression: near-sideline points far outside the image used to explode to
+    huge values and crash cv2 drawing."""
+    model = _ground_truth()
+    far_away = model.pitch_to_image([[25.0, -40.0], [-100.0, 0.0]])
+    assert not np.isinf(far_away).any()
+    assert np.isnan(far_away).all()
+
+
+def test_draw_overlay_survives_strong_distortion() -> None:
+    from pitch_eye.calibration import draw_overlay
+
+    truth = _ground_truth()
+    wild = CameraModel(*SIZE, truth.homography, LensDistortion(k1=-0.6, k2=0.3, kx=0.4))
+    image = np.zeros((SIZE[1], SIZE[0], 3), dtype=np.uint8)
+    out = draw_overlay(image, wild, TEMPLATE)
+    assert out.shape == image.shape
+
+
+def test_draft_roundtrip(tmp_path: Path) -> None:
+    from pitch_eye.calibration import draft_path, load_draft, save_draft
+
+    obs = Observations(points={"halfway_far": (1.0, 2.0)}, lines={"halfway_line": [(3.0, 4.0)]})
+    path = draft_path(tmp_path / "calibration.json")
+    assert path.name == "calibration.clicks.json"
+    save_draft(path, TEMPLATE, obs)
+    template, loaded = load_draft(path)
+    assert template == TEMPLATE
+    assert loaded.points == obs.points and loaded.lines == obs.lines

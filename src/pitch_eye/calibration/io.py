@@ -56,3 +56,31 @@ def load_calibration(path: Path) -> Calibration:
         source_video=source.get("video"),
         source_time_s=source.get("time_s"),
     )
+
+
+def draft_path(calibration_path: Path) -> Path:
+    """Where in-progress clicks are autosaved, next to the calibration file."""
+    return calibration_path.with_name(calibration_path.stem + ".clicks.json")
+
+
+def save_draft(path: Path, template: PitchTemplate, observations: Observations) -> None:
+    """Autosave clicks (no fitted model yet) so a crash or quit never loses work."""
+    data = {
+        "format_version": FORMAT_VERSION,
+        "pitch": template.to_dict(),
+        "observations": observations.to_dict(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def load_draft(path: Path) -> tuple[PitchTemplate, Observations]:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read draft clicks file {path}: {exc}") from exc
+    return PitchTemplate.from_dict(data["pitch"]), Observations.from_dict(
+        data.get("observations", {})
+    )

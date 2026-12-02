@@ -14,6 +14,8 @@ Controls (also shown in the window):
 
 from __future__ import annotations
 
+import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -78,8 +80,14 @@ def _landmarks(template: PitchTemplate) -> list[Landmark]:
 
 
 class _CalibrationWindow:
-    def __init__(self, session: CalibrationSession, display_width: int) -> None:
+    def __init__(
+        self,
+        session: CalibrationSession,
+        display_width: int,
+        on_change: Callable[[Observations], None] | None = None,
+    ) -> None:
         self.s = session
+        self._on_change = on_change
         h, w = session.image.shape[:2]
         self.scale = min(1.0, display_width / w)
         self.display_size = (round(w * self.scale), round(h * self.scale))
@@ -104,6 +112,7 @@ class _CalibrationWindow:
             self._advance()
         else:
             obs.lines.setdefault(lm.name, []).append(full)
+        self._changed()
 
     def on_key(self, key: int) -> Literal["continue", "save", "quit"]:
         lm = self.landmarks[self.current]
@@ -124,9 +133,11 @@ class _CalibrationWindow:
                 obs.points.pop(lm.name, None)
             elif obs.lines.get(lm.name):
                 obs.lines[lm.name].pop()
+            self._changed()
         elif key == ord("c"):
             obs.points.pop(lm.name, None)
             obs.lines.pop(lm.name, None)
+            self._changed()
         elif key == ord("f"):
             self._fit()
         elif key == ord("o"):
@@ -134,6 +145,15 @@ class _CalibrationWindow:
         elif key == ord("t") and self.s.model is not None:
             cv2.imshow(TOP_DOWN_WINDOW, top_down_view(self.s.image, self.s.model, self.s.template))
         return "continue"
+
+    def _changed(self) -> None:
+        if self._on_change is None:
+            return
+        try:
+            self._on_change(self.s.observations)
+        except OSError as exc:
+            self.status = f"Khong autosave duoc click: {exc}"
+            print(f"[autosave] {exc}")
 
     def _advance(self) -> None:
         self.current = (self.current + 1) % len(self.landmarks)
@@ -145,12 +165,23 @@ class _CalibrationWindow:
         try:
             model, report = fit_camera_model(obs, self.s.template, (w, h))
         except CalibrationError as exc:
-            self.status = f"Fit loi: {exc}"
+            self.status = "Fit loi: thieu moc (xem terminal)"
             print(f"[fit] {exc}")
             return
+        except Exception:  # never lose the user's clicks to an unexpected bug
+            self.status = "Fit loi khong mong doi (xem terminal). Click van duoc giu."
+            traceback.print_exc()
+            return
         self.s.model, self.s.report = model, report
-        overlay = draw_overlay(self.s.image, model, self.s.template)
-        self._overlay = _resize(overlay, self.display_size, cv2.INTER_AREA)
+        try:
+            overlay = draw_overlay(self.s.image, model, self.s.template)
+            self._overlay = _resize(overlay, self.display_size, cv2.INTER_AREA)
+        except Exception:
+            self._overlay = None
+            self.status = "Fit xong nhung loi khi ve overlay (xem terminal)."
+            traceback.print_exc()
+            print("[fit]\n" + report.summary())
+            return
         self.show_overlay = True
         self.status = f"Fit OK: RMS {report.rms_px:.1f}px, max {report.max_px:.1f}px (xem terminal)"
         print("[fit]\n" + report.summary())
@@ -235,10 +266,16 @@ class _CalibrationWindow:
 
 
 def run_calibration_ui(
-    session: CalibrationSession, *, display_width: int = 1600
+    session: CalibrationSession,
+    *,
+    display_width: int = 1600,
+    on_change: Callable[[Observations], None] | None = None,
 ) -> CalibrationSession | None:
-    """Block until the user saves (returns the session) or quits (returns None)."""
-    window = _CalibrationWindow(session, display_width)
+    """Block until the user saves (returns the session) or quits (returns None).
+
+    `on_change` is called after every click / undo / clear (used for autosave).
+    """
+    window = _CalibrationWindow(session, display_width, on_change)
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     cv2.setMouseCallback(WINDOW, window.on_mouse)
     try:

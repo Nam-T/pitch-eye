@@ -24,6 +24,9 @@ FloatArray = NDArray[np.float64]
 
 _UNDISTORT_ITERATIONS = 100
 _UNDISTORT_TOLERANCE = 1e-9
+# The image spans |u| <= ~1.15 (normalized by half width). Beyond a generous margin the
+# distortion polynomial is meaningless (it can explode or fold back into the image).
+_MAX_VALID_RADIUS = 2.0
 
 
 def _as_points(points: ArrayLike) -> FloatArray:
@@ -56,9 +59,27 @@ class LensDistortion:
         radial = 1.0 + self.k1 * r2 + self.k2 * r2**2
         return radial * (1.0 + self.kx * u[:, 0] ** 2), radial
 
+    def is_valid(self, u: FloatArray) -> NDArray[np.bool_]:
+        """Where the model is trustworthy: finite, near the image, and monotonic.
+
+        Monotonic = moving outward in `u` always moves outward in the image
+        (d(r*f)/dr > 0 radially, and the same for the horizontal SuperView term).
+        """
+        r2 = u[:, 0] ** 2 + u[:, 1] ** 2
+        ux2 = u[:, 0] ** 2
+        with np.errstate(invalid="ignore"):
+            radial_ok = 1.0 + 3.0 * self.k1 * r2 + 5.0 * self.k2 * r2**2 > 0
+            horizontal_ok = 1.0 + 3.0 * self.kx * ux2 > 0
+            near_ok = r2 <= _MAX_VALID_RADIUS**2
+        valid: NDArray[np.bool_] = np.isfinite(u).all(axis=1) & radial_ok & horizontal_ok & near_ok
+        return valid
+
     def distort(self, u: FloatArray) -> FloatArray:
+        """Undistorted -> distorted normalized coords; NaN outside the valid region."""
         gx, gy = self._gains(u)
-        return np.column_stack([u[:, 0] * gx, u[:, 1] * gy])
+        out = np.column_stack([u[:, 0] * gx, u[:, 1] * gy])
+        out[~self.is_valid(u)] = np.nan
+        return out
 
     def undistort(self, d: FloatArray) -> FloatArray:
         """Invert `distort`; returns NaN where the iteration does not converge."""

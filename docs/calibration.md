@@ -105,6 +105,8 @@ uv run pitch-eye calibrate <video> --at 10
 
 `--at 10` nghĩa là lấy frame ở giây thứ 10. Nên chọn lúc ít người đứng che vạch.
 
+**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
+
 ### Phím tắt trong cửa sổ
 
 | Phím | Tác dụng |
@@ -150,8 +152,11 @@ Thứ tự ưu tiên: **flag trên lệnh** → **giá trị trong file đã lư
 # Đo lại thấy khung thành 4m: fit lại từ click đã lưu, không mở cửa sổ
 uv run pitch-eye refit outputs/calibration.json --goal-width 4 --video <video>
 
-# Mở lại cửa sổ để click thêm hoặc sửa, giữ các click cũ
+# Mở lại cửa sổ để click thêm hoặc sửa, giữ các click trong file đã lưu
 uv run pitch-eye calibrate <video> --at 10 --resume
+
+# Bỏ hết click cũ, làm lại từ đầu
+uv run pitch-eye calibrate <video> --at 10 --fresh
 ```
 
 ## Khi kết quả không tốt

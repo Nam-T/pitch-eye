@@ -16,6 +16,16 @@ _GRID_COLOR = (255, 200, 0)
 _POINT_COLOR = (0, 0, 255)
 
 
+_MAX_DRAW_COORD = 1e5  # keep coordinates well inside int32 for OpenCV
+
+
+def _drawable(pixels: FloatArray) -> NDArray[np.bool_]:
+    ok: NDArray[np.bool_] = np.isfinite(pixels).all(axis=1) & (
+        np.abs(pixels) < _MAX_DRAW_COORD
+    ).all(axis=1)
+    return ok
+
+
 def _draw_world_polyline(
     image: BGRImage,
     model: CameraModel,
@@ -24,7 +34,7 @@ def _draw_world_polyline(
     thickness: int,
 ) -> None:
     pixels = model.pitch_to_image(world)
-    valid = ~np.isnan(pixels).any(axis=1)
+    valid = _drawable(pixels)
     # Draw each contiguous run of valid points separately.
     run: list[FloatArray] = []
     for ok, px in zip(valid, pixels, strict=True):
@@ -78,9 +88,9 @@ def draw_overlay(
         world = np.asarray(p)[None] + t * (np.asarray(q) - np.asarray(p))[None]
         _draw_world_polyline(out, model, world, _LINE_COLOR, thickness)
 
-    for px in model.pitch_to_image(list(template.keypoints().values())):
-        if not np.isnan(px).any():
-            cv2.circle(out, (round(px[0]), round(px[1])), thickness * 3, _POINT_COLOR, -1)
+    keypoints = model.pitch_to_image(list(template.keypoints().values()))
+    for px in keypoints[_drawable(keypoints)]:
+        cv2.circle(out, (round(px[0]), round(px[1])), thickness * 3, _POINT_COLOR, -1)
     return out
 
 
@@ -126,7 +136,7 @@ def pitch_mask(model: CameraModel, template: PitchTemplate, *, margin_m: float =
         ]
     )
     pixels = model.pitch_to_image(boundary)
-    pixels = pixels[~np.isnan(pixels).any(axis=1)]
+    pixels = pixels[_drawable(pixels)]
     mask = np.zeros((model.image_height, model.image_width), dtype=np.uint8)
     if len(pixels) >= 3:
         cv2.fillPoly(mask, [np.round(pixels).astype(np.int32)], 255)

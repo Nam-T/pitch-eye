@@ -186,10 +186,13 @@ def fit_camera_model(
 
     world_init, image_init = _initial_correspondences(shell, obs, template)
     if len(world_init) < 4:
+        usable_lines = sorted(n for n, pts in obs.lines.items() if len(pts) >= 2)
         raise CalibrationError(
-            f"Need at least 4 reference points, got {len(world_init)}. Click more keypoints, "
-            "or click >=2 points on each of several lines that cross (e.g. far sideline, "
-            "both goal lines, halfway line)."
+            f"Need at least 4 reference points, got {len(world_init)} "
+            f"(clicked points: {sorted(obs.points) or 'none'}; "
+            f"lines with >=2 clicks: {usable_lines or 'none'}). "
+            "Click the 4 goal post bases, and >=2 points on each visible line "
+            "(far sideline, both goal lines, halfway line)."
         )
     h0, _ = cv2.findHomography(world_init, image_init, 0)
     if h0 is None or not np.isfinite(h0).all() or abs(h0[2, 2]) < 1e-12:

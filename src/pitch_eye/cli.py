@@ -15,11 +15,14 @@ from pitch_eye.calibration import (
     CalibrationError,
     Observations,
     PitchTemplate,
+    draft_path,
     draw_overlay,
     fit_camera_model,
     load_calibration,
+    load_draft,
     pitch_mask,
     save_calibration,
+    save_draft,
     top_down_view,
 )
 from pitch_eye.ingest import VideoOpenError, extract_frames, iter_frames, probe
@@ -83,15 +86,35 @@ def _resolve_pitch(args: argparse.Namespace, base: PitchTemplate) -> PitchTempla
     return dataclasses.replace(base, **overrides)
 
 
+def _load_previous_clicks(
+    args: argparse.Namespace, draft: Path
+) -> tuple[PitchTemplate, Observations] | None:
+    """Clicks to start from: autosaved draft first, then (with --resume) the saved file."""
+    if args.fresh:
+        return None
+    if draft.is_file():
+        template, observations = load_draft(draft)
+        print(f"Continuing from autosaved clicks: {draft} (use --fresh to start over)")
+        return template, observations
+    if args.resume:
+        if not args.out.is_file():
+            print(f"warning: --resume but {args.out} does not exist; starting fresh")
+            return None
+        previous = load_calibration(args.out)
+        return previous.template, previous.observations
+    return None
+
+
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     from pitch_eye.calibration.ui import CalibrationSession, run_calibration_ui
 
-    previous = load_calibration(args.out) if args.resume and args.out.is_file() else None
-    template = _resolve_pitch(args, previous.template if previous else DEFAULT_PITCH)
+    draft = draft_path(args.out)
+    previous = _load_previous_clicks(args, draft)
+    template = _resolve_pitch(args, previous[0] if previous else DEFAULT_PITCH)
     print(f"Pitch: {_describe_pitch(template)}")
     observations = Observations()
     if previous is not None:
-        observations = previous.observations
+        observations = previous[1]
         observations.points = {
             k: v for k, v in observations.points.items() if k in template.keypoints()
         }
@@ -101,9 +124,13 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     session = run_calibration_ui(
         CalibrationSession(image=image, template=template, observations=observations),
         display_width=args.display_width,
+        on_change=lambda obs: save_draft(draft, template, obs),
     )
     if session is None or session.model is None:
-        print("Calibration cancelled, nothing saved.")
+        if draft.is_file():
+            print(f"Not saved. Your clicks are kept in {draft}; rerun calibrate to continue.")
+        else:
+            print("Calibration cancelled, nothing saved.")
         return 1
 
     calib = Calibration(
@@ -116,6 +143,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     )
     save_calibration(args.out, calib)
     previews = _write_previews(args.out, calib, image)
+    draft.unlink(missing_ok=True)
     print(f"Saved {args.out}")
     for p in previews:
         print(f"  preview: {p}")
@@ -178,7 +206,10 @@ def _build_parser() -> argparse.ArgumentParser:
         p_cal,
         fallback=f"the --resume file if any, else the default {_describe_pitch(DEFAULT_PITCH)}",
     )
-    p_cal.add_argument("--resume", action="store_true", help="Start from clicks in --out")
+    p_cal.add_argument("--resume", action="store_true", help="Start from the clicks saved in --out")
+    p_cal.add_argument(
+        "--fresh", action="store_true", help="Ignore autosaved/saved clicks and start over"
+    )
     p_cal.add_argument("--display-width", type=int, default=1600)
     p_cal.set_defaults(func=_cmd_calibrate)
 
