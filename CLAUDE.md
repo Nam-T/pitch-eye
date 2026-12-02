@@ -14,7 +14,7 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests                     # strict type check
 uv run pitch-eye info <video>             # xem metadata video
 uv run pitch-eye extract-frames <video> -o outputs/frames --every 1
-uv run pitch-eye calibrate <video> --at 10 --goal-width <m>   # click mốc sân, 1 lần / lần đặt camera
+uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần đặt camera
 uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 ```
 
@@ -31,7 +31,7 @@ uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại t�
 Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS (Apple Silicon). Dev: ruff, mypy strict, pytest. Tham khảo: roboflow/sports, SoccerTrack, floodlight, mplsoccer.
 
 ## Lưu ý domain
-- Sân 7 người. Camera đặt trên cao ở giữa đường biên dọc (ngang vạch giữa sân), quay nghiêng xuống thấy toàn sân: cầu thủ phía xa trông nhỏ hơn, cần chú ý khi detect.
+- Sân 7 người, 50x30m, khung thành rộng 3.6m (mặc định trong CLI). Camera đặt trên cao ở giữa đường biên dọc (ngang vạch giữa sân), quay nghiêng xuống thấy toàn sân: cầu thủ phía xa trông nhỏ hơn, cần chú ý khi detect.
 - GoPro 7 ở chế độ Wide/SuperView méo fisheye nặng: ưu tiên quay chế độ Linear, hoặc phải undistort trước khi tính homography.
 - Camera cố định, nên homography chỉ cần tính một lần cho mỗi buổi quay (trừ khi camera bị xê dịch).
 - Hệ tọa độ sân (mét): x dọc sân, 0 ở đường biên ngang bên TRÁI ảnh; y ngang sân, 0 ở biên dọc GẦN camera.

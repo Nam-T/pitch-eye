@@ -146,7 +146,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--at", type=float, default=0.0, help="Time (s) of the frame to use")
     p_cal.add_argument("--length", type=float, default=50.0, help="Pitch length (m)")
     p_cal.add_argument("--width", type=float, default=30.0, help="Pitch width (m)")
-    p_cal.add_argument("--goal-width", type=float, default=None, help="Goal width (m)")
+    p_cal.add_argument("--goal-width", type=float, default=3.6, help="Goal width (m)")
     p_cal.add_argument("--resume", action="store_true", help="Start from clicks in --out")
     p_cal.add_argument("--display-width", type=int, default=1600)
     p_cal.set_defaults(func=_cmd_calibrate)
