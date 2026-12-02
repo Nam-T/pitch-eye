@@ -8,10 +8,11 @@ from pitch_eye.calibration.fit import (
 )
 from pitch_eye.calibration.io import Calibration, load_calibration, save_calibration
 from pitch_eye.calibration.model import CameraModel, LensDistortion
-from pitch_eye.calibration.pitch import PitchTemplate
+from pitch_eye.calibration.pitch import DEFAULT_PITCH, PitchTemplate
 from pitch_eye.calibration.render import draw_overlay, pitch_mask, top_down_view
 
 __all__ = [
+    "DEFAULT_PITCH",
     "Calibration",
     "CalibrationError",
     "CameraModel",

@@ -73,3 +73,8 @@ class PitchTemplate:
             width_m=float(data["width_m"]),
             goal_width_m=float(goal) if goal is not None else None,
         )
+
+
+# The pitch this project is filmed on: 7-a-side, 50x30m, goals 3.6m wide.
+# CLI flags (--length/--width/--goal-width) override it.
+DEFAULT_PITCH = PitchTemplate(length_m=50.0, width_m=30.0, goal_width_m=3.6)

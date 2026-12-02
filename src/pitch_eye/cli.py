@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import sys
 from pathlib import Path
 
 import cv2
 
 from pitch_eye.calibration import (
+    DEFAULT_PITCH,
     Calibration,
     CalibrationError,
     Observations,
@@ -62,15 +64,33 @@ def _write_previews(out: Path, calib: Calibration, image: BGRImage) -> list[Path
     return list(previews)
 
 
+def _describe_pitch(t: PitchTemplate) -> str:
+    goal = f", goal {t.goal_width_m:g}m" if t.goal_width_m is not None else ""
+    return f"{t.length_m:g}x{t.width_m:g}m{goal}"
+
+
+def _resolve_pitch(args: argparse.Namespace, base: PitchTemplate) -> PitchTemplate:
+    """Pitch size priority: command-line flag > `base` (saved file or DEFAULT_PITCH)."""
+    overrides = {
+        field: value
+        for field, value in (
+            ("length_m", args.length),
+            ("width_m", args.width),
+            ("goal_width_m", args.goal_width),
+        )
+        if value is not None
+    }
+    return dataclasses.replace(base, **overrides)
+
+
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     from pitch_eye.calibration.ui import CalibrationSession, run_calibration_ui
 
-    template = PitchTemplate(args.length, args.width, args.goal_width)
+    previous = load_calibration(args.out) if args.resume and args.out.is_file() else None
+    template = _resolve_pitch(args, previous.template if previous else DEFAULT_PITCH)
+    print(f"Pitch: {_describe_pitch(template)}")
     observations = Observations()
-    if args.resume and args.out.is_file():
-        previous = load_calibration(args.out)
-        if previous.template != template:
-            print(f"warning: pitch size differs from {args.out}; keeping only valid clicks")
+    if previous is not None:
         observations = previous.observations
         observations.points = {
             k: v for k, v in observations.points.items() if k in template.keypoints()
@@ -105,11 +125,14 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
 def _cmd_refit(args: argparse.Namespace) -> int:
     """Re-run the fit from the clicks stored in a calibration file (no GUI)."""
     previous = load_calibration(args.calibration)
+    template = _resolve_pitch(args, previous.template)
+    if template != previous.template:
+        print(f"Pitch: {_describe_pitch(previous.template)} -> {_describe_pitch(template)}")
     h, w = previous.model.image_height, previous.model.image_width
-    model, report = fit_camera_model(previous.observations, previous.template, (w, h))
+    model, report = fit_camera_model(previous.observations, template, (w, h))
     calib = Calibration(
         model,
-        previous.template,
+        template,
         previous.observations,
         report,
         previous.source_video,
@@ -122,6 +145,13 @@ def _cmd_refit(args: argparse.Namespace) -> int:
         for p in _write_previews(args.calibration, calib, _read_frame_at(args.video, at)):
             print(f"  preview: {p}")
     return 0
+
+
+def _add_pitch_args(parser: argparse.ArgumentParser, *, fallback: str) -> None:
+    group = parser.add_argument_group("pitch size", f"Omitted flags use {fallback}.")
+    group.add_argument("--length", type=float, default=None, help="Pitch length (m)")
+    group.add_argument("--width", type=float, default=None, help="Pitch width (m)")
+    group.add_argument("--goal-width", type=float, default=None, help="Goal width (m)")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -144,9 +174,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("video", type=Path)
     p_cal.add_argument("-o", "--out", type=Path, default=Path("outputs/calibration.json"))
     p_cal.add_argument("--at", type=float, default=0.0, help="Time (s) of the frame to use")
-    p_cal.add_argument("--length", type=float, default=50.0, help="Pitch length (m)")
-    p_cal.add_argument("--width", type=float, default=30.0, help="Pitch width (m)")
-    p_cal.add_argument("--goal-width", type=float, default=3.6, help="Goal width (m)")
+    _add_pitch_args(
+        p_cal,
+        fallback=f"the --resume file if any, else the default {_describe_pitch(DEFAULT_PITCH)}",
+    )
     p_cal.add_argument("--resume", action="store_true", help="Start from clicks in --out")
     p_cal.add_argument("--display-width", type=int, default=1600)
     p_cal.set_defaults(func=_cmd_calibrate)
@@ -155,6 +186,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_refit.add_argument("calibration", type=Path)
     p_refit.add_argument("--video", type=Path, default=None, help="Write preview images")
     p_refit.add_argument("--at", type=float, default=None)
+    _add_pitch_args(p_refit, fallback="the value stored in the calibration file")
     p_refit.set_defaults(func=_cmd_refit)
     return parser
 
