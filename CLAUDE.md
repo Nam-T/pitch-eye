@@ -37,7 +37,8 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Camera cố định, nên homography chỉ cần tính một lần cho mỗi buổi quay (trừ khi camera bị xê dịch).
 - Hệ tọa độ sân (mét): x dọc sân, 0 ở đường biên ngang bên TRÁI ảnh; y ngang sân, 0 ở biên dọc GẦN camera.
 - Video hiện tại quay SuperView (méo không đều, kéo giãn ngang): camera model có thêm hệ số `kx` cho chiều ngang.
-- Biên dọc gần camera bị khung thành dưới chân camera che: chỉ click vạch thì không đủ biết chiều rộng sân, cần thêm chân cột khung thành (`--goal-width`) hoặc chấm giữa sân.
+- Biên dọc gần camera: đoạn giữa bị khung thành dưới chân camera che, hai đầu lộ ra ở góc dưới trái/phải ảnh (do méo thùng). Cần click `sideline_near` ở đó và 4 chân cột khung thành, không thì nửa sân gần camera bị ngoại suy. Sân không kẻ chấm giữa sân: không click `center_spot`.
+- Đánh giá calibration theo mét (`FitReport.rms_m`), không theo pixel: 1px ở biên xa ~0.15m, ở biên gần ~0.02m.
 - Có các sân bên cạnh trong khung hình: dùng `pitch_mask` để bỏ người ngoài sân.
 
 ## Tài liệu

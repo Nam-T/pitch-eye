@@ -80,7 +80,7 @@ Tọa độ trong bảng tính cho sân mặc định 50 × 30m, khung thành 3.
 
 ## Với vị trí camera hiện tại cần click gì
 
-Khung thành dựng dưới chân camera che mất **biên dọc gần**, nên mọi mốc thuộc biên gần đều không nhìn thấy. Cửa sổ click đã xếp sẵn các mốc này xuống cuối danh sách.
+Khung thành dựng dưới chân camera che mất **đoạn giữa của biên dọc gần**. Nhưng do ống kính méo kiểu thùng (barrel), **hai đầu biên gần cong lên và lọt vào góc dưới bên trái và góc dưới bên phải ảnh**. Nên click `sideline_near` ở hai góc đó: đây là **mốc duy nhất giữ đúng tỉ lệ cho nửa sân gần camera**, nơi cầu thủ chạy rất nhiều. Các mốc điểm của biên gần (`corner_near_*`, `halfway_near`) thì không nhìn thấy. Cửa sổ click xếp các mốc biên gần xuống cuối danh sách.
 
 | # | Mốc | Việc cần làm |
 |---|---|---|
@@ -89,9 +89,10 @@ Khung thành dựng dưới chân camera che mất **biên dọc gần**, nên m
 | 3 | `goal_line_right` | Click 5–10 điểm |
 | 4 | `halfway_line` | Click 5–10 điểm |
 | 5–7 | `corner_far_left`, `corner_far_right`, `halfway_far` | Click nếu thấy rõ, không thì nhấn `n` |
-| 8 | `center_spot` | Click nếu sân có kẻ chấm, không thì nhấn `n` |
+| 8 | `center_spot` | **Chỉ click khi sân có kẻ chấm.** Sân hiện tại không có chấm giữa sân, nên nhấn `n`. Đoán bằng mắt sẽ làm kết quả kém đi |
 | 9–12 | 4 chân cột khung thành | **Bắt buộc click cả 4**, đúng chỗ chân cột chạm đất (không phải đỉnh cột) |
-| 13–16 | `sideline_near`, `corner_near_*`, `halfway_near` | Bị che, **bỏ qua** |
+| 13 | `sideline_near` | Click các điểm trên đoạn vạch lộ ra ở **góc dưới bên trái và góc dưới bên phải** ảnh |
+| 14–16 | `corner_near_*`, `halfway_near` | Bị che, **bỏ qua** |
 
 **Vì sao chân cột khung thành bắt buộc?** Khi thiếu biên gần, các vạch còn lại chỉ cho biết vị trí phía xa sân. Tool không đo được chiều rộng sân nếu không có một mốc nằm ở giữa sân. Chân cột khung thành gần (y = 13.2m) chính là mốc đó.
 
@@ -128,10 +129,11 @@ Góc trên bên phải có **kính lúp** phóng to vùng quanh con trỏ để 
 Sau khi nhấn `f`:
 
 - **Đường vàng phải trùng với vạch trắng thật** trên sân. Lưới xanh là các ô 5m.
-- Terminal in ra sai số:
-  - `RMS ... px`: sai số trung bình. Ảnh 4K thì **dưới khoảng 5px là tốt**.
+- Terminal in ra sai số **theo mét trên sân** (số px để trong ngoặc chỉ để tham khảo):
+  - `Error on pitch: RMS ...m`: sai số trung bình. **Dưới khoảng 0.5m là tốt.**
   - Sai số của từng mốc: mốc nào lớn bất thường thì có thể đã click nhầm. Chọn lại mốc đó, nhấn `c` để xoá rồi click lại.
-  - `... m on pitch`: sai số quy ra mét trên sân của các mốc dạng điểm.
+  - **Đánh giá theo mét, đừng theo pixel.** Ở gần camera 1m chiếm nhiều pixel, ở xa thì rất ít. Ví dụ lệch 12px ở biên gần chỉ khoảng 0.06m, còn lệch 11px ở góc xa đã khoảng 1.8m.
+  - Ở biên xa, **1px tương ứng khoảng 0.12–0.16m** theo chiều dọc sân, ở giữa sân khoảng 0.05m, ở biên gần khoảng 0.02m. Vì vậy các mốc ở góc xa luôn có sai số theo mét lớn hơn. Đây là giới hạn của góc quay, không phải lỗi click.
 
 Sau khi lưu (`s`), tool tạo thêm các file:
 
@@ -167,10 +169,23 @@ uv run pitch-eye calibrate <video> --at 10 --fresh
 | Đường vàng khớp ở giữa ảnh nhưng lệch ở hai mép | Méo SuperView mạnh ở mép | Click thêm điểm trên các vạch **sát mép ảnh**. Lần sau quay chế độ **Linear** |
 | Sai số chân cột khung thành lớn (vài mét) | Kích thước khung thành sai, hoặc click vào đỉnh cột thay vì chân cột | Đo lại rồi `refit --goal-width ...`, hoặc click lại đúng chân cột |
 | Một vạch lệch hẳn | Click nhầm sang vạch của sân bên cạnh | Chọn vạch đó, nhấn `c` để xoá rồi click lại |
-| Báo `distortion NOT fitted` | Chưa đủ click để tính độ méo | Click thêm điểm trên các vạch, khoảng 10 điểm mỗi vạch |
+| Báo `distortion NOT fitted`, hoặc chỉ có `k1, k2, kx` | Chưa đủ click cho mô hình méo đầy đủ (cần khoảng 29 ràng buộc: mỗi mốc điểm tính 2, mỗi click trên vạch tính 1) | Click thêm điểm trên các vạch, khoảng 10 điểm mỗi vạch |
+| Một mốc điểm lệch gần 1m dù click trông đúng | Mốc không có dấu kẻ thật (ví dụ `center_spot` khi sân không kẻ chấm) | Bỏ mốc đó: chọn mốc, nhấn `c` |
 
 ## Gợi ý cho lần quay sau
 
 - Quay chế độ **Linear** thay cho SuperView để ít méo hơn.
 - Dời khung thành đang dựng dưới chân camera để thấy được biên dọc gần.
 - Nếu camera bị xê dịch giữa các video thì phải calibration lại.
+
+## Mô hình méo ống kính
+
+Tool tự chọn mô hình theo số click có được:
+
+| Số ràng buộc | Tham số méo | Ghi chú |
+|---|---|---|
+| Từ 29 trở lên | `k1, k2, k3, kx, kx2` | Đầy đủ, hợp với SuperView. `k3, kx2` bị giữ gần 0 trừ khi dữ liệu thật sự cần, để tránh "học vẹt" |
+| Từ 19 trở lên | `k1, k2, kx` | Méo thùng cộng kéo giãn ngang cơ bản |
+| Ít hơn | không | Chỉ dùng homography |
+
+Mô hình này được chọn bằng kiểm tra chéo trên click thật (bỏ ra từng mốc rồi đo sai số) và trên dữ liệu giả lập. Từng thử cho tâm ống kính tự do, nhưng cho ra nghiệm vô lý về vật lý nên đã loại.

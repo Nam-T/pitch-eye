@@ -4,10 +4,13 @@ Forward mapping (pitch -> image):
 1. Homography H maps a pitch point to undistorted, normalized image coords `u`
    (origin at the image center, scaled by half the image width).
 2. Distortion maps `u` to distorted normalized coords `d`:
-       f   = 1 + k1*r^2 + k2*r^4,          r^2 = ux^2 + uy^2
-       dx  = ux * f * (1 + kx*ux^2)        # kx: extra horizontal stretch (GoPro SuperView)
-       dy  = uy * f
-3. Pixels: p = center + d * (width / 2).
+       r^2 = ux^2 + uy^2
+       f   = 1 + k1*r^2 + k2*r^4 + k3*r^6   # radial (barrel) distortion
+       h   = 1 + kx*ux^2 + kx2*ux^4         # extra horizontal stretch (GoPro SuperView)
+       d   = (ux * f * h, uy * f)
+   A free distortion center was tried and rejected: it trades off against the
+   homography and produced physically implausible fits on real clicks.
+3. Pixels: p = image_center + d * (width / 2).
 
 The inverse (image -> pitch) undoes distortion by fixed-point iteration.
 """
@@ -52,12 +55,17 @@ def apply_homography(h: FloatArray, points: FloatArray) -> FloatArray:
 class LensDistortion:
     k1: float = 0.0
     k2: float = 0.0
+    k3: float = 0.0
     kx: float = 0.0
+    kx2: float = 0.0
 
     def _gains(self, u: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Per-axis gains: distorted = u * gains."""
         r2 = u[:, 0] ** 2 + u[:, 1] ** 2
-        radial = 1.0 + self.k1 * r2 + self.k2 * r2**2
-        return radial * (1.0 + self.kx * u[:, 0] ** 2), radial
+        ux2 = u[:, 0] ** 2
+        radial = 1.0 + self.k1 * r2 + self.k2 * r2**2 + self.k3 * r2**3
+        horizontal = 1.0 + self.kx * ux2 + self.kx2 * ux2**2
+        return radial * horizontal, radial
 
     def is_valid(self, u: FloatArray) -> NDArray[np.bool_]:
         """Where the model is trustworthy: finite, near the image, and monotonic.
@@ -68,8 +76,8 @@ class LensDistortion:
         r2 = u[:, 0] ** 2 + u[:, 1] ** 2
         ux2 = u[:, 0] ** 2
         with np.errstate(invalid="ignore"):
-            radial_ok = 1.0 + 3.0 * self.k1 * r2 + 5.0 * self.k2 * r2**2 > 0
-            horizontal_ok = 1.0 + 3.0 * self.kx * ux2 > 0
+            radial_ok = 1.0 + 3.0 * self.k1 * r2 + 5.0 * self.k2 * r2**2 + 7.0 * self.k3 * r2**3 > 0
+            horizontal_ok = 1.0 + 3.0 * self.kx * ux2 + 5.0 * self.kx2 * ux2**2 > 0
             near_ok = r2 <= _MAX_VALID_RADIUS**2
         valid: NDArray[np.bool_] = np.isfinite(u).all(axis=1) & radial_ok & horizontal_ok & near_ok
         return valid
@@ -95,6 +103,16 @@ class LensDistortion:
         residual = np.linalg.norm(self.distort(u) - d, axis=1)
         u[~(residual < 1e-6)] = np.nan
         return u
+
+    def to_dict(self) -> dict[str, float]:
+        return {f: float(getattr(self, f)) for f in DISTORTION_PARAMS}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> LensDistortion:
+        return cls(**{f: float(data.get(f, 0.0)) for f in DISTORTION_PARAMS})
+
+
+DISTORTION_PARAMS: tuple[str, ...] = ("k1", "k2", "k3", "kx", "kx2")
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,11 +149,7 @@ class CameraModel:
             "image_width": self.image_width,
             "image_height": self.image_height,
             "homography": self.homography.tolist(),
-            "distortion": {
-                "k1": self.distortion.k1,
-                "k2": self.distortion.k2,
-                "kx": self.distortion.kx,
-            },
+            "distortion": self.distortion.to_dict(),
         }
 
     @classmethod
@@ -143,14 +157,9 @@ class CameraModel:
         h = np.asarray(data["homography"], dtype=np.float64)
         if h.shape != (3, 3):
             raise ValueError(f"homography must be 3x3, got {h.shape}")
-        dist = data.get("distortion", {})
         return cls(
             image_width=int(data["image_width"]),
             image_height=int(data["image_height"]),
             homography=h,
-            distortion=LensDistortion(
-                k1=float(dist.get("k1", 0.0)),
-                k2=float(dist.get("k2", 0.0)),
-                kx=float(dist.get("kx", 0.0)),
-            ),
+            distortion=LensDistortion.from_dict(data.get("distortion", {})),
         )

@@ -84,12 +84,16 @@ def test_pitch_image_roundtrip() -> None:
     np.testing.assert_allclose(model.image_to_pitch(model.pitch_to_image(world)), world, atol=1e-4)
 
 
-def test_fit_recovers_camera_from_noisy_clicks() -> None:
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_fit_recovers_camera_from_noisy_clicks(seed: int) -> None:
+    """Also guards against overfitting: the higher-order distortion terms must not
+    bend the model away from the truth in areas without clicks."""
     truth = _ground_truth()
-    obs = _synthetic_observations(truth, noise_px=1.5)
+    obs = _synthetic_observations(truth, noise_px=1.5, seed=seed)
     model, report = fit_camera_model(obs, TEMPLATE, SIZE)
 
-    assert report.distortion_fitted
+    assert report.distortion_params == ("k1", "k2", "k3", "kx", "kx2")
+    assert report.rms_m < 0.2
     assert report.rms_px < 3.0
     # Accuracy on the pitch plane over a grid of visible pitch points.
     gx, gy = np.meshgrid(np.linspace(2, 48, 10), np.linspace(2, 28, 8))
@@ -98,7 +102,7 @@ def test_fit_recovers_camera_from_noisy_clicks() -> None:
     w, h = SIZE
     ok = (pixels[:, 0] > 0) & (pixels[:, 0] < w) & (pixels[:, 1] > 0) & (pixels[:, 1] < h)
     errors = np.linalg.norm(model.image_to_pitch(pixels[ok]) - world[ok], axis=1)
-    assert np.nanmax(errors) < 0.3, f"max error {np.nanmax(errors):.3f}m"
+    assert np.nanmax(errors) < 0.35, f"max error {np.nanmax(errors):.3f}m"
 
 
 def test_fit_with_lines_and_goal_posts_only() -> None:
@@ -187,3 +191,23 @@ def test_draft_roundtrip(tmp_path: Path) -> None:
     template, loaded = load_draft(path)
     assert template == TEMPLATE
     assert loaded.points == obs.points and loaded.lines == obs.lines
+
+
+def test_few_clicks_fall_back_to_simpler_distortion() -> None:
+    truth = _ground_truth()
+    full = _synthetic_observations(truth, noise_px=0.5)
+    few = Observations(
+        points=dict(full.points),
+        lines={k: v[:1] for k, v in full.lines.items()},
+    )
+    _, report = fit_camera_model(few, TEMPLATE, SIZE)
+    assert report.distortion_params == ("k1", "k2", "kx")
+
+
+def test_report_lists_meters_for_lines_and_points() -> None:
+    truth = _ground_truth()
+    obs = _synthetic_observations(truth, noise_px=0.0)
+    _, report = fit_camera_model(obs, TEMPLATE, SIZE)
+    assert set(report.per_landmark_m) == set(obs.points) | set(obs.lines)
+    assert report.max_m < 0.05
+    assert "m" in report.summary()

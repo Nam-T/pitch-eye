@@ -183,7 +183,9 @@ class _CalibrationWindow:
             print("[fit]\n" + report.summary())
             return
         self.show_overlay = True
-        self.status = f"Fit OK: RMS {report.rms_px:.1f}px, max {report.max_px:.1f}px (xem terminal)"
+        self.status = (
+            f"Fit OK: sai so TB {report.rms_m:.2f}m, max {report.max_m:.2f}m (xem terminal)"
+        )
         print("[fit]\n" + report.summary())
 
     # ---- rendering ---------------------------------------------------------

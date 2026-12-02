@@ -11,6 +11,7 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from pitch_eye.calibration.model import (
+    DISTORTION_PARAMS,
     CameraModel,
     FloatArray,
     LensDistortion,
@@ -19,10 +20,23 @@ from pitch_eye.calibration.model import (
 from pitch_eye.calibration.pitch import PitchTemplate, Point, Segment
 
 _N_HOMOGRAPHY_PARAMS = 8
-_N_DISTORTION_PARAMS = 3
+# Distortion models from richest to none; the richest one with enough clicks is used
+# (`margin` extra constraints beyond the parameter count, to avoid overfitting).
+# Chosen by leave-one-out on real SuperView clicks plus synthetic-data checks: the full
+# model halves the real leave-one-out error vs (k1, k2, kx) without overfitting.
+_DISTORTION_TIERS: tuple[tuple[tuple[str, ...], int], ...] = (
+    (DISTORTION_PARAMS, 8),
+    (("k1", "k2", "kx"), 4),
+    ((), 0),
+)
 _LINE_SAMPLES = 96
 _LINE_EXTENSION = 0.15  # extend segments so clicks near the ends still match
-_DISTORTION_REGULARIZATION = 1e-4
+# Ridge penalty per distortion parameter (in normalized-image residual units; 1px at 4K
+# is ~5e-4). Unpenalized, the higher-order terms (k3, kx2) overfit click noise and
+# extrapolate badly (up to ~1m on synthetic data); at 0.1 they stay near 0 unless the
+# data clearly needs them (real SuperView clicks still pull kx2 > 0).
+_DEFAULT_REGULARIZATION = 1e-4
+_REGULARIZATION: dict[str, float] = {"k3": 1e-1, "kx2": 1e-1}
 
 
 class CalibrationError(ValueError):
@@ -54,31 +68,51 @@ class Observations:
 
 @dataclass(frozen=True, slots=True)
 class FitReport:
+    """Fit quality. Meters are what matter: near the camera 1m spans many pixels,
+    far away only a few, so pixel errors are not comparable across the image."""
+
     rms_px: float
     max_px: float
+    rms_m: float
+    max_m: float
     per_landmark_px: dict[str, float]
-    point_errors_m: dict[str, float]
-    distortion_fitted: bool
+    per_landmark_m: dict[str, float]
+    distortion_params: tuple[str, ...]
     n_constraints: int
+
+    @property
+    def distortion_fitted(self) -> bool:
+        return bool(self.distortion_params)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "rms_px": self.rms_px,
             "max_px": self.max_px,
+            "rms_m": self.rms_m,
+            "max_m": self.max_m,
             "per_landmark_px": self.per_landmark_px,
-            "point_errors_m": self.point_errors_m,
-            "distortion_fitted": self.distortion_fitted,
+            "per_landmark_m": self.per_landmark_m,
+            "distortion_params": list(self.distortion_params),
             "n_constraints": self.n_constraints,
         }
 
     def summary(self) -> str:
+        dist = (
+            f"distortion params: {', '.join(self.distortion_params)}"
+            if self.distortion_params
+            else "distortion NOT fitted (need more clicks)"
+        )
         lines = [
-            f"RMS {self.rms_px:.2f}px, max {self.max_px:.2f}px, "
-            f"{self.n_constraints} constraints, "
-            f"distortion {'fitted' if self.distortion_fitted else 'NOT fitted (need more clicks)'}"
+            f"Error on pitch: RMS {self.rms_m:.2f}m, max {self.max_m:.2f}m "
+            f"(image: RMS {self.rms_px:.1f}px, max {self.max_px:.1f}px)",
+            f"{self.n_constraints} constraints, {dist}",
         ]
-        lines += [f"  {name}: {err:.2f}px" for name, err in self.per_landmark_px.items()]
-        lines += [f"  {name}: {err:.2f}m on pitch" for name, err in self.point_errors_m.items()]
+        width = max((len(n) for n in self.per_landmark_m), default=0)
+        lines += [
+            f"  {name:<{width}}  {self.per_landmark_m[name]:5.2f}m  "
+            f"({self.per_landmark_px[name]:5.1f}px)"
+            for name in self.per_landmark_m
+        ]
         return "\n".join(lines)
 
 
@@ -142,12 +176,10 @@ def _initial_correspondences(
     return np.asarray(world, dtype=np.float64), np.asarray(image, dtype=np.float64)
 
 
-def _unpack(params: FloatArray) -> tuple[FloatArray, LensDistortion]:
+def _unpack(params: FloatArray, names: tuple[str, ...]) -> tuple[FloatArray, LensDistortion]:
     h = np.append(params[:_N_HOMOGRAPHY_PARAMS], 1.0).reshape(3, 3)
-    if len(params) > _N_HOMOGRAPHY_PARAMS:
-        k1, k2, kx = params[_N_HOMOGRAPHY_PARAMS:]
-        return h, LensDistortion(float(k1), float(k2), float(kx))
-    return h, LensDistortion()
+    values = {n: float(v) for n, v in zip(names, params[_N_HOMOGRAPHY_PARAMS:], strict=True)}
+    return h, LensDistortion(**values)
 
 
 def _point_to_polyline(points: FloatArray, polyline: FloatArray) -> FloatArray:
@@ -211,12 +243,16 @@ def fit_camera_model(
     ]
 
     n_constraints = 2 * len(point_names) + sum(len(p) for _, p, _ in line_items)
-    use_distortion = fit_distortion and (
-        n_constraints >= _N_HOMOGRAPHY_PARAMS + _N_DISTORTION_PARAMS + 4
-    )
+    names: tuple[str, ...] = ()
+    if fit_distortion:
+        names = next(
+            tier
+            for tier, margin in _DISTORTION_TIERS
+            if n_constraints >= _N_HOMOGRAPHY_PARAMS + len(tier) + margin
+        )
 
     def residuals(params: FloatArray) -> FloatArray:
-        h, dist = _unpack(params)
+        h, dist = _unpack(params, names)
         parts: list[FloatArray] = []
         if len(point_names):
             projected = dist.distort(apply_homography(h, point_world))
@@ -225,54 +261,73 @@ def fit_camera_model(
             poly = dist.distort(apply_homography(h, samples))
             parts.append(_point_to_polyline(clicked, poly))
         if len(params) > _N_HOMOGRAPHY_PARAMS:
-            parts.append(_DISTORTION_REGULARIZATION * params[_N_HOMOGRAPHY_PARAMS:])
+            weights = np.array([_REGULARIZATION.get(n, _DEFAULT_REGULARIZATION) for n in names])
+            parts.append(weights * params[_N_HOMOGRAPHY_PARAMS:])
         return np.concatenate(parts)
 
-    x0 = h0.ravel()[:_N_HOMOGRAPHY_PARAMS]
-    if use_distortion:
-        x0 = np.concatenate([x0, np.zeros(_N_DISTORTION_PARAMS)])
+    x0 = np.concatenate([h0.ravel()[:_N_HOMOGRAPHY_PARAMS], np.zeros(len(names))])
     result = least_squares(residuals, x0, x_scale="jac", method="trf")
-    h, dist = _unpack(result.x)
+    h, dist = _unpack(result.x, names)
     model = CameraModel(width, height, h, dist)
 
-    return model, _build_report(model, obs, template, use_distortion, n_constraints)
+    return model, _build_report(model, obs, template, names, n_constraints)
+
+
+def _distance_to_line_m(points: FloatArray, segment: Segment) -> FloatArray:
+    """Perpendicular distance (m) from pitch points to the infinite line of a segment."""
+    p = np.asarray(segment[0], dtype=np.float64)
+    q = np.asarray(segment[1], dtype=np.float64)
+    direction = (q - p) / np.linalg.norm(q - p)
+    rel = points - p
+    dist: FloatArray = np.abs(rel[:, 0] * direction[1] - rel[:, 1] * direction[0])
+    return dist
 
 
 def _build_report(
     model: CameraModel,
     obs: Observations,
     template: PitchTemplate,
-    distortion_fitted: bool,
+    distortion_params: tuple[str, ...],
     n_constraints: int,
 ) -> FitReport:
     keypoints = template.keypoints()
     tpl_lines = template.lines()
-    per_landmark: dict[str, float] = {}
-    all_errors: list[float] = []
-    point_errors_m: dict[str, float] = {}
+    per_px: dict[str, float] = {}
+    per_m: dict[str, float] = {}
+    all_px: list[float] = []
+    all_m: list[float] = []
 
     for name, pixel in obs.points.items():
         projected = model.pitch_to_image(keypoints[name])[0]
-        err = float(np.linalg.norm(projected - np.asarray(pixel)))
-        per_landmark[name] = err
-        all_errors.append(err)
+        err_px = float(np.linalg.norm(projected - np.asarray(pixel)))
         back = model.image_to_pitch(pixel)[0]
-        point_errors_m[name] = float(np.linalg.norm(back - np.asarray(keypoints[name])))
+        err_m = float(np.linalg.norm(back - np.asarray(keypoints[name])))
+        per_px[name], per_m[name] = err_px, err_m
+        all_px.append(err_px)
+        all_m.append(err_m)
 
     for name, pixels in obs.lines.items():
         if not pixels:
             continue
+        clicked = np.asarray(pixels, dtype=np.float64)
         poly = model.pitch_to_image(_sample_segment(tpl_lines[name]))
-        errs = _point_to_polyline(np.asarray(pixels, dtype=np.float64), poly)
-        per_landmark[name] = float(np.sqrt(np.mean(errs**2)))
-        all_errors.extend(errs.tolist())
+        errs_px = _point_to_polyline(clicked, poly)
+        errs_m = _distance_to_line_m(model.image_to_pitch(clicked), tpl_lines[name])
+        per_px[name] = float(np.sqrt(np.mean(errs_px**2)))
+        per_m[name] = float(np.sqrt(np.nanmean(errs_m**2)))
+        all_px.extend(errs_px.tolist())
+        all_m.extend(errs_m.tolist())
 
-    errors = np.asarray(all_errors)
+    px = np.asarray(all_px)
+    m = np.asarray(all_m)
+    m = np.where(np.isnan(m), np.inf, m)  # a click the model cannot map back is a failure
     return FitReport(
-        rms_px=float(np.sqrt(np.mean(errors**2))) if len(errors) else 0.0,
-        max_px=float(errors.max()) if len(errors) else 0.0,
-        per_landmark_px=per_landmark,
-        point_errors_m=point_errors_m,
-        distortion_fitted=distortion_fitted,
+        rms_px=float(np.sqrt(np.mean(px**2))) if len(px) else 0.0,
+        max_px=float(px.max()) if len(px) else 0.0,
+        rms_m=float(np.sqrt(np.mean(m**2))) if len(m) else 0.0,
+        max_m=float(m.max()) if len(m) else 0.0,
+        per_landmark_px=per_px,
+        per_landmark_m=per_m,
+        distortion_params=distortion_params,
         n_constraints=n_constraints,
     )
