@@ -59,10 +59,22 @@ class CalibrationSession:
     report: FitReport | None = None
 
 
+def _is_near_side(name: str) -> bool:
+    """Landmarks on the near sideline, usually hidden below/behind the camera.
+
+    Goal posts are excluded: the near post stands inside the pitch and stays visible.
+    """
+    return name == "sideline_near" or name.startswith(("corner_near", "halfway_near"))
+
+
 def _landmarks(template: PitchTemplate) -> list[Landmark]:
+    """Click order: lines, then points; near-sideline landmarks last (often not visible)."""
     lines = [Landmark(n, "line") for n in template.lines()]
     points = [Landmark(n, "point") for n in template.keypoints()]
-    return lines + points
+    ordered = lines + points
+    return [lm for lm in ordered if not _is_near_side(lm.name)] + [
+        lm for lm in ordered if _is_near_side(lm.name)
+    ]
 
 
 class _CalibrationWindow:
