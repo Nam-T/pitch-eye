@@ -53,6 +53,7 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Có các sân bên cạnh trong khung hình: dùng `pitch_mask` để bỏ người ngoài sân.
 
 ## Tài liệu
+Tiếng Anh là bản chính (`README.md`, `docs/*.md`), bản tiếng Việt cạnh bên (`README.vi.md`, `docs/*.vi.md`). Sửa nội dung thì cập nhật CẢ HAI bản; link trong bản `.vi.md` trỏ sang bản `.vi.md`.
 - `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
 - `docs/analytics.md`: các số đo, cách tính và giới hạn. Đổi cách tính trong `analytics/` thì cập nhật file này.
 - `docs/stitching.md`: luật nối track, ngưỡng ngoại hình và số đo đằng sau. Đổi ngưỡng/luật trong `stitch.py` thì cập nhật file này.

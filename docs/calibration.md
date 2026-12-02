@@ -1,191 +1,193 @@
-# Calibration: click mốc sân
+# Calibration: clicking pitch landmarks
 
-Calibration là bước cho tool biết **mỗi pixel trong ảnh ứng với vị trí nào trên sân (mét)**, đồng thời sửa méo ống kính GoPro. Chỉ cần làm **một lần cho mỗi lần đặt camera**. Các video quay cùng buổi, camera không bị xê dịch, dùng chung một file `calibration.json`.
+English | [Tiếng Việt](calibration.vi.md)
+
+Calibration tells the tool **which position on the pitch (in metres) each image pixel corresponds to**, and corrects the GoPro lens distortion. It only needs to be done **once per camera setup**. Videos recorded in the same session, with the camera not moved, share a single `calibration.json` file.
 
 ```mermaid
 flowchart LR
-  A[Đặt camera] --> B[pitch-eye calibrate<br/>click mốc 1 lần]
+  A[Set up camera] --> B[pitch-eye calibrate<br/>click landmarks once]
   B --> C[calibration.json]
-  C --> D[Phân tích video 1]
-  C --> E[Phân tích video 2...]
+  C --> D[Analyse video 1]
+  C --> E[Analyse video 2...]
 ```
 
-## Thuật ngữ: near / far, left / right
+## Terminology: near / far, left / right
 
-Tên mốc đặt theo vị trí **so với camera**. Camera đứng ở một bên sân, ngang vạch giữa:
+Landmark names are relative to **the camera**. The camera stands on one side of the pitch, level with the halfway line:
 
-- **near** = gần camera, ở **phía dưới** ảnh
-- **far** = xa camera, ở **phía trên** ảnh
-- **left / right** = bên trái / phải **trong ảnh**
+- **near** = close to the camera, at the **bottom** of the image
+- **far** = away from the camera, at the **top** of the image
+- **left / right** = left / right **in the image**
 
-## Sơ đồ mốc (nhìn từ trên xuống, cùng hướng với ảnh)
+## Landmark map (top-down view, same orientation as the image)
 
 ```
-                    sideline_far (biên dọc phía xa)
+                    sideline_far (far sideline)
    corner_far_left ─────────────── halfway_far ─────────────── corner_far_right
         │                               │                               │
         │                               │                               │
    goal_left_post_far                   │                     goal_right_post_far
-   ┃  KHUNG THÀNH TRÁI          center_spot ●           KHUNG THÀNH PHẢI  ┃
+   ┃  LEFT GOAL                 center_spot ●                  RIGHT GOAL  ┃
    goal_left_post_near                  │                     goal_right_post_near
         │                               │                               │
  goal_line_left                    halfway_line                  goal_line_right
- (biên ngang trái)                 (vạch giữa sân)               (biên ngang phải)
+ (left goal line)                  (halfway line)                (right goal line)
         │                               │                               │
    corner_near_left ────────────── halfway_near ────────────── corner_near_right
-                    sideline_near (biên dọc phía gần)
+                    sideline_near (near sideline)
                                    📷 CAMERA
 ```
 
-## Hai loại mốc: vạch và điểm
+## Two kinds of landmark: lines and points
 
-| | Vạch (line) | Điểm (point) |
+| | Line | Point |
 |---|---|---|
-| Là gì | **Cả một đường kẻ** trên sân | **Một vị trí** cụ thể, thường là chỗ hai vạch gặp nhau hoặc chân cột khung thành |
-| Ký hiệu trong cửa sổ | `[L]` | `[P]` |
-| Cách click | **5–10 điểm rải dọc theo vạch**, chỗ nào trên vạch cũng được, rải hết chiều dài nhìn thấy | **Đúng 1 lần**, vào chính vị trí đó. Cửa sổ tự nhảy sang mốc tiếp theo |
-| Để làm gì | Đo vạch bị cong bao nhiêu trong ảnh, từ đó **tính độ méo ống kính** | Cho tool biết chính xác một tọa độ trên sân |
+| What it is | **An entire marked line** on the pitch | **A single specific position**, usually where two lines meet or the base of a goalpost |
+| Label in the window | `[L]` | `[P]` |
+| How to click | **5–10 points spread along the line**, anywhere on the line, covering its full visible length | **Exactly once**, on that position. The window moves to the next landmark automatically |
+| Purpose | Measures how much the line is curved in the image, used to **estimate lens distortion** | Gives the tool an exact coordinate on the pitch |
 
-Ví dụ: `sideline_far` là **cả vạch** biên phía xa, còn `corner_far_left` là **một điểm**, chỗ `sideline_far` gặp `goal_line_left`.
+Example: `sideline_far` is **the whole** far sideline, while `corner_far_left` is **a point**, where `sideline_far` meets `goal_line_left`.
 
-## Bảng giải nghĩa
+## Reference tables
 
-### Vạch
+### Lines
 
-| Tên | Tiếng Việt | Tọa độ trên sân |
+| Name | Description | Pitch coordinate |
 |---|---|---|
-| `sideline_far` | Đường biên dọc phía xa camera | y = 30m |
-| `sideline_near` | Đường biên dọc phía gần camera | y = 0m |
-| `goal_line_left` | Đường biên ngang bên trái (khung thành trái đứng trên vạch này) | x = 0m |
-| `goal_line_right` | Đường biên ngang bên phải | x = 50m |
-| `halfway_line` | Vạch giữa sân | x = 25m |
+| `sideline_far` | Sideline far from the camera | y = 30m |
+| `sideline_near` | Sideline near the camera | y = 0m |
+| `goal_line_left` | Left goal line (the left goal stands on this line) | x = 0m |
+| `goal_line_right` | Right goal line | x = 50m |
+| `halfway_line` | Halfway line | x = 25m |
 
-### Điểm
+### Points
 
-| Tên | Tiếng Việt | Tọa độ (x, y) |
+| Name | Description | Coordinates (x, y) |
 |---|---|---|
-| `corner_far_left` | Góc sân phía xa, bên trái | (0, 30) |
-| `corner_far_right` | Góc sân phía xa, bên phải | (50, 30) |
-| `corner_near_left` | Góc sân phía gần, bên trái | (0, 0) |
-| `corner_near_right` | Góc sân phía gần, bên phải | (50, 0) |
-| `halfway_far` | Đầu xa của vạch giữa sân | (25, 30) |
-| `halfway_near` | Đầu gần của vạch giữa sân | (25, 0) |
-| `center_spot` | Chấm giữa sân (nếu có kẻ) | (25, 15) |
-| `goal_left_post_near` | Chân cột khung thành trái, cột gần camera | (0, 13.2) |
-| `goal_left_post_far` | Chân cột khung thành trái, cột xa camera | (0, 16.8) |
-| `goal_right_post_near` | Chân cột khung thành phải, cột gần camera | (50, 13.2) |
-| `goal_right_post_far` | Chân cột khung thành phải, cột xa camera | (50, 16.8) |
+| `corner_far_left` | Far left corner | (0, 30) |
+| `corner_far_right` | Far right corner | (50, 30) |
+| `corner_near_left` | Near left corner | (0, 0) |
+| `corner_near_right` | Near right corner | (50, 0) |
+| `halfway_far` | Far end of the halfway line | (25, 30) |
+| `halfway_near` | Near end of the halfway line | (25, 0) |
+| `center_spot` | Centre spot (if marked) | (25, 15) |
+| `goal_left_post_near` | Base of the left goal's post nearer the camera | (0, 13.2) |
+| `goal_left_post_far` | Base of the left goal's post farther from the camera | (0, 16.8) |
+| `goal_right_post_near` | Base of the right goal's post nearer the camera | (50, 13.2) |
+| `goal_right_post_far` | Base of the right goal's post farther from the camera | (50, 16.8) |
 
-Tọa độ trong bảng tính cho sân mặc định 50 × 30m, khung thành 3.6m. Hệ tọa độ: **x** chạy dọc sân, 0 ở biên ngang trái. **y** chạy ngang sân, 0 ở biên dọc gần camera.
+Coordinates in the tables assume the default 50 × 30m pitch with a 3.6m goal. Coordinate system: **x** runs along the length of the pitch, 0 at the left goal line. **y** runs across the pitch, 0 at the sideline near the camera.
 
-## Với vị trí camera hiện tại cần click gì
+## What to click with the current camera position
 
-Khung thành dựng dưới chân camera che mất **đoạn giữa của biên dọc gần**. Nhưng do ống kính méo kiểu thùng (barrel), **hai đầu biên gần cong lên và lọt vào góc dưới bên trái và góc dưới bên phải ảnh**. Nên click `sideline_near` ở hai góc đó: đây là **mốc duy nhất giữ đúng tỉ lệ cho nửa sân gần camera**, nơi cầu thủ chạy rất nhiều. Các mốc điểm của biên gần (`corner_near_*`, `halfway_near`) thì không nhìn thấy. Cửa sổ click xếp các mốc biên gần xuống cuối danh sách.
+A goal set up below the camera hides **the middle section of the near sideline**. However, because of the lens's barrel distortion, **both ends of the near sideline curve upwards and appear in the bottom-left and bottom-right corners of the image**. So click `sideline_near` in those two corners: it is **the only landmark that keeps the near half of the pitch correctly scaled**, and players run a lot there. The point landmarks on the near sideline (`corner_near_*`, `halfway_near`) are not visible. The click window places the near-sideline landmarks at the end of the list.
 
-| # | Mốc | Việc cần làm |
+| # | Landmark | What to do |
 |---|---|---|
-| 1 | `sideline_far` | Click 5–10 điểm dọc vạch |
-| 2 | `goal_line_left` | Click 5–10 điểm |
-| 3 | `goal_line_right` | Click 5–10 điểm |
-| 4 | `halfway_line` | Click 5–10 điểm |
-| 5–7 | `corner_far_left`, `corner_far_right`, `halfway_far` | Click nếu thấy rõ, không thì nhấn `n` |
-| 8 | `center_spot` | **Chỉ click khi sân có kẻ chấm.** Sân hiện tại không có chấm giữa sân, nên nhấn `n`. Đoán bằng mắt sẽ làm kết quả kém đi |
-| 9–12 | 4 chân cột khung thành | **Bắt buộc click cả 4**, đúng chỗ chân cột chạm đất (không phải đỉnh cột) |
-| 13 | `sideline_near` | Click các điểm trên đoạn vạch lộ ra ở **góc dưới bên trái và góc dưới bên phải** ảnh |
-| 14–16 | `corner_near_*`, `halfway_near` | Bị che, **bỏ qua** |
+| 1 | `sideline_far` | Click 5–10 points along the line |
+| 2 | `goal_line_left` | Click 5–10 points |
+| 3 | `goal_line_right` | Click 5–10 points |
+| 4 | `halfway_line` | Click 5–10 points |
+| 5–7 | `corner_far_left`, `corner_far_right`, `halfway_far` | Click if clearly visible, otherwise press `n` |
+| 8 | `center_spot` | **Only click if the pitch has a marked spot.** The current pitch has no centre spot, so press `n`. Guessing by eye makes the result worse |
+| 9–12 | The 4 goalpost bases | **All 4 are required**, exactly where the post meets the ground (not the top of the post) |
+| 13 | `sideline_near` | Click points on the visible segments of the line in the **bottom-left and bottom-right corners** of the image |
+| 14–16 | `corner_near_*`, `halfway_near` | Hidden, **skip** |
 
-**Vì sao chân cột khung thành bắt buộc?** Khi thiếu biên gần, các vạch còn lại chỉ cho biết vị trí phía xa sân. Tool không đo được chiều rộng sân nếu không có một mốc nằm ở giữa sân. Chân cột khung thành gần (y = 13.2m) chính là mốc đó.
+**Why are the goalpost bases required?** Without the near sideline, the remaining lines only locate the far side of the pitch. The tool cannot measure the pitch width without a landmark in the middle of the pitch. The near goalpost bases (y = 13.2m) are that landmark.
 
-**Vì sao góc sân không bắt buộc?** Tool tự tính góc từ chỗ hai vạch giao nhau. Ví dụ đã có `sideline_far` và `goal_line_left` thì suy ra được `corner_far_left`. Chỉ click góc khi thấy rõ. Nếu góc tối, bị khuất, hoặc lẫn với vạch của sân bên cạnh, bỏ qua sẽ an toàn hơn.
+**Why are the corners not required?** The tool computes corners from where two lines intersect. For example, given `sideline_far` and `goal_line_left`, it can derive `corner_far_left`. Only click a corner when it is clearly visible. If a corner is dark, occluded, or blends in with lines from an adjacent pitch, skipping it is safer.
 
-## Chạy calibration
+## Running calibration
 
 ```bash
 uv run pitch-eye calibrate <video> --at 10
 ```
 
-`--at 10` nghĩa là lấy frame ở giây thứ 10. Nên chọn lúc ít người đứng che vạch.
+`--at 10` means use the frame at the 10-second mark. Pick a moment when few people are standing on the lines.
 
-**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/<ngày>/<tên video>/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
+**Clicks are saved automatically.** On every click, undo or delete, the tool immediately writes to `outputs/<date>/<video>/calibration.clicks.json`. If the tool crashes, or you quit midway, just rerun the same command and the previous clicks are reloaded. To discard all clicks and start over, add `--fresh`. This autosave file is deleted after a successful save with `s`.
 
-### Phím tắt trong cửa sổ
+### Keyboard shortcuts in the window
 
-| Phím | Tác dụng |
+| Key | Action |
 |---|---|
-| Click chuột trái | Thêm điểm cho mốc đang chọn |
-| `n` / `p` | Sang mốc tiếp theo / quay lại mốc trước |
-| `u` | Xoá click cuối của mốc đang chọn |
-| `c` | Xoá toàn bộ click của mốc đang chọn |
-| `f` | Fit: tính calibration và vẽ đường sân (màu vàng) đè lên ảnh |
-| `o` | Bật / tắt lớp đường sân |
-| `t` | Xem ảnh nhìn từ trên xuống (top-down) |
-| `s` | Lưu và thoát (phải nhấn `f` trước) |
-| `q` / `Esc` | Thoát, không lưu |
+| Left click | Add a point to the selected landmark |
+| `n` / `p` | Next landmark / previous landmark |
+| `u` | Delete the last click of the selected landmark |
+| `c` | Delete all clicks of the selected landmark |
+| `f` | Fit: compute the calibration and draw the pitch lines (yellow) over the image |
+| `o` | Toggle the pitch-line overlay |
+| `t` | Show the top-down view |
+| `s` | Save and quit (press `f` first) |
+| `q` / `Esc` | Quit without saving |
 
-Góc trên bên phải có **kính lúp** phóng to vùng quanh con trỏ để click chính xác. Chữ trong cửa sổ không dấu vì OpenCV không hiển thị được tiếng Việt.
+The top-right corner has a **magnifier** that zooms in around the cursor for precise clicking. Text in the window has no Vietnamese diacritics because OpenCV cannot render them.
 
-### Kiểm tra kết quả
+### Checking the result
 
-Sau khi nhấn `f`:
+After pressing `f`:
 
-- **Đường vàng phải trùng với vạch trắng thật** trên sân. Lưới xanh là các ô 5m.
-- Terminal in ra sai số **theo mét trên sân** (số px để trong ngoặc chỉ để tham khảo):
-  - `Error on pitch: RMS ...m`: sai số trung bình. **Dưới khoảng 0.5m là tốt.**
-  - Sai số của từng mốc: mốc nào lớn bất thường thì có thể đã click nhầm. Chọn lại mốc đó, nhấn `c` để xoá rồi click lại.
-  - **Đánh giá theo mét, đừng theo pixel.** Ở gần camera 1m chiếm nhiều pixel, ở xa thì rất ít. Ví dụ lệch 12px ở biên gần chỉ khoảng 0.06m, còn lệch 11px ở góc xa đã khoảng 1.8m.
-  - Ở biên xa, **1px tương ứng khoảng 0.12–0.16m** theo chiều dọc sân, ở giữa sân khoảng 0.05m, ở biên gần khoảng 0.02m. Vì vậy các mốc ở góc xa luôn có sai số theo mét lớn hơn. Đây là giới hạn của góc quay, không phải lỗi click.
+- **The yellow lines must coincide with the actual white lines** on the pitch. The green grid shows 5m cells.
+- The terminal prints the error **in metres on the pitch** (the pixel value in parentheses is for reference only):
+  - `Error on pitch: RMS ...m`: the average error. **Below about 0.5m is good.**
+  - Per-landmark error: a landmark with an unusually large error may have been clicked wrongly. Select that landmark, press `c` to clear it, then click again.
+  - **Judge by metres, not pixels.** Near the camera, 1m spans many pixels; far away, very few. For example, a 12px offset on the near sideline is only about 0.06m, while an 11px offset at a far corner is already about 1.8m.
+  - On the far sideline, **1px corresponds to roughly 0.12–0.16m** along the length of the pitch, about 0.05m in the middle of the pitch, and about 0.02m on the near sideline. That is why landmarks at the far corners always have larger errors in metres. This is a limitation of the camera angle, not a clicking mistake.
 
-Sau khi lưu (`s`), tool tạo thêm các file:
+After saving (`s`), the tool creates these files:
 
-| File | Nội dung |
+| File | Contents |
 |---|---|
-| `outputs/<ngày>/<tên video>/calibration.json` | Kết quả calibration cùng các click đã lưu |
-| `outputs/<ngày>/<tên video>/calibration_overlay.jpg` | Ảnh gốc vẽ đè đường sân và lưới |
-| `outputs/<ngày>/<tên video>/calibration_topdown.jpg` | Ảnh nhìn từ trên xuống: vạch phải thẳng, sân phải ra hình chữ nhật |
-| `outputs/<ngày>/<tên video>/calibration_mask.png` | Vùng sân (màu trắng), dùng để loại người ở các sân bên cạnh |
+| `outputs/<date>/<video>/calibration.json` | Calibration result together with the saved clicks |
+| `outputs/<date>/<video>/calibration_overlay.jpg` | Original image with pitch lines and grid drawn over it |
+| `outputs/<date>/<video>/calibration_topdown.jpg` | Top-down view: lines should be straight and the pitch should be a rectangle |
+| `outputs/<date>/<video>/calibration_mask.png` | Pitch area (white), used to exclude people on adjacent pitches |
 
-## Sửa kích thước sân, fit lại không cần click lại
+## Changing pitch dimensions and refitting without re-clicking
 
-Kích thước sân mặc định là **50 × 30m, khung thành 3.6m**, khai báo ở `DEFAULT_PITCH` trong `src/pitch_eye/calibration/pitch.py`. Có thể ghi đè từng giá trị bằng flag `--length`, `--width`, `--goal-width`.
+The default pitch size is **50 × 30m with a 3.6m goal**, defined in `DEFAULT_PITCH` in `src/pitch_eye/calibration/pitch.py`. Each value can be overridden with the `--length`, `--width` and `--goal-width` flags.
 
-Thứ tự ưu tiên: **flag trên lệnh** → **giá trị trong file đã lưu** → **`DEFAULT_PITCH`**.
+Precedence: **command-line flag** → **value in the saved file** → **`DEFAULT_PITCH`**.
 
 ```bash
-# Đo lại thấy khung thành 4m: fit lại từ click đã lưu, không mở cửa sổ
+# Re-measured and the goal is 4m: refit from saved clicks, without opening the window
 uv run pitch-eye refit --goal-width 4 --video <video>
 
-# Mở lại cửa sổ để click thêm hoặc sửa, giữ các click trong file đã lưu
+# Reopen the window to add or fix clicks, keeping the clicks in the saved file
 uv run pitch-eye calibrate <video> --at 10 --resume
 
-# Bỏ hết click cũ, làm lại từ đầu
+# Discard all previous clicks and start over
 uv run pitch-eye calibrate <video> --at 10 --fresh
 ```
 
-## Khi kết quả không tốt
+## When the result is poor
 
-| Triệu chứng | Nguyên nhân thường gặp | Cách xử lý |
+| Symptom | Common cause | Fix |
 |---|---|---|
-| Báo `Need at least 4 reference points` | Thiếu mốc | Click đủ 4 chân cột khung thành, và mỗi vạch ít nhất 2 điểm |
-| Đường vàng khớp ở giữa ảnh nhưng lệch ở hai mép | Méo SuperView mạnh ở mép | Click thêm điểm trên các vạch **sát mép ảnh**. Lần sau quay chế độ **Linear** |
-| Sai số chân cột khung thành lớn (vài mét) | Kích thước khung thành sai, hoặc click vào đỉnh cột thay vì chân cột | Đo lại rồi `refit --goal-width ...`, hoặc click lại đúng chân cột |
-| Một vạch lệch hẳn | Click nhầm sang vạch của sân bên cạnh | Chọn vạch đó, nhấn `c` để xoá rồi click lại |
-| Báo `distortion NOT fitted`, hoặc chỉ có `k1, k2, kx` | Chưa đủ click cho mô hình méo đầy đủ (cần ít nhất 21 ràng buộc: mỗi mốc điểm tính 2, mỗi click trên vạch tính 1) | Click thêm điểm trên các vạch, khoảng 10 điểm mỗi vạch |
-| Một mốc điểm lệch gần 1m dù click trông đúng | Mốc không có dấu kẻ thật (ví dụ `center_spot` khi sân không kẻ chấm) | Bỏ mốc đó: chọn mốc, nhấn `c` |
+| Reports `Need at least 4 reference points` | Missing landmarks | Click all 4 goalpost bases, and at least 2 points per line |
+| Yellow lines match in the centre of the image but are off at both edges | Strong SuperView distortion at the edges | Click more points on the lines **close to the image edges**. Next time, record in **Linear** mode |
+| Large goalpost base error (several metres) | Wrong goal width, or clicked the top of the post instead of its base | Re-measure and run `refit --goal-width ...`, or re-click exactly at the base of the post |
+| One line is clearly off | Clicked a line from an adjacent pitch by mistake | Select that line, press `c` to clear it, then click again |
+| Reports `distortion NOT fitted`, or only `k1, k2, kx` | Not enough clicks for the full distortion model (needs at least 21 constraints: each point landmark counts as 2, each click on a line counts as 1) | Click more points on the lines, about 10 points per line |
+| A point landmark is off by nearly 1m although the click looks right | The landmark has no actual marking (e.g. `center_spot` when the pitch has no marked spot) | Drop that landmark: select it, press `c` |
 
-## Gợi ý cho lần quay sau
+## Tips for the next recording
 
-- Quay chế độ **Linear** thay cho SuperView để ít méo hơn.
-- Dời khung thành đang dựng dưới chân camera để thấy được biên dọc gần.
-- Nếu camera bị xê dịch giữa các video thì phải calibration lại.
+- Record in **Linear** mode instead of SuperView for less distortion.
+- Move the goal set up below the camera so the near sideline is visible.
+- If the camera moves between videos, calibration must be redone.
 
-## Mô hình méo ống kính
+## Lens distortion model
 
-Tool tự chọn mô hình theo số click có được:
+The tool chooses the model automatically based on the number of clicks available:
 
-| Số ràng buộc | Tham số méo | Ghi chú |
+| Number of constraints | Distortion parameters | Notes |
 |---|---|---|
-| Từ 21 trở lên | `k1, k2, k3, kx, kx2` | Đầy đủ, hợp với SuperView. `k3, kx2` bị giữ gần 0 trừ khi dữ liệu thật sự cần, để tránh "học vẹt" |
-| Từ 15 trở lên | `k1, k2, kx` | Méo thùng cộng kéo giãn ngang cơ bản |
-| Ít hơn | không | Chỉ dùng homography |
+| 21 or more | `k1, k2, k3, kx, kx2` | Full model, suited to SuperView. `k3, kx2` are kept close to 0 unless the data genuinely requires them, to avoid overfitting |
+| 15 or more | `k1, k2, kx` | Barrel distortion plus basic horizontal stretch |
+| Fewer | none | Homography only |
 
-Mô hình này được chọn bằng kiểm tra chéo trên click thật (bỏ ra từng mốc rồi đo sai số) và trên dữ liệu giả lập. Từng thử cho tâm ống kính tự do, nhưng cho ra nghiệm vô lý về vật lý nên đã loại.
+This model was selected by cross-validation on real clicks (leaving out one landmark at a time and measuring the error) and on synthetic data. A free lens centre was also tried, but it produced physically implausible solutions, so it was dropped.

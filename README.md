@@ -1,63 +1,65 @@
 # pitch-eye
 
-Phân tích video cầu thủ từ camera cố định (GoPro HERO7 Black) quay toàn cảnh sân bóng từ trên cao.
+English | [Tiếng Việt](README.vi.md)
+
+Player tracking and performance analytics for amateur football, from a single fixed camera (GoPro HERO7 Black) mounted high above the pitch.
 
 ## Demo
-![pitch-eye demo: box theo đội, ID cố định, bản đồ sân góc trên trái](docs/media/demo.gif)
+![pitch-eye demo: boxes coloured by team, stable player IDs, top-down pitch map in the top-left corner](docs/media/demo.gif)
 
-Trận 7 người ngày 11/10/2026, đoạn 10 giây. Box màu theo đội, thủ môn màu trắng, mỗi cầu thủ giữ một ID cả trận; góc trên trái là vị trí trên sân (mét), chấm rỗng là vị trí suy ra lúc camera không thấy. Video đầy đủ (2 phút 8 giây, 720p): [docs/media/demo.mp4](docs/media/demo.mp4). Video được đăng với sự đồng ý của người quay; tên cầu thủ không có trong repo.
+A 10-second excerpt of a 7-a-side match recorded on 11 October 2026. Boxes are coloured by team and goalkeepers are drawn in white. Each player keeps one ID for the whole match. The map in the top-left corner shows positions on the pitch in metres; hollow dots are positions inferred while the camera cannot see the player. Full video (2 min 8 s, 720p): [docs/media/demo.mp4](docs/media/demo.mp4). Published with the consent of the recording's owner; player names are not stored in this repository.
 
-## Mục tiêu
-- Sửa méo fisheye và homography: đổi tọa độ ảnh sang tọa độ sân (mét)
-- Detect và track cầu thủ, bóng (YOLO + ByteTrack)
-- Phân đội theo màu áo
-- Analytics: heatmap, quãng đường, tốc độ, đội hình
+## Features
+- Fisheye correction and homography: image coordinates to pitch coordinates (metres)
+- Player and ball detection and tracking (YOLO + ByteTrack)
+- Team assignment from bib colour
+- Analytics: heatmaps, distance covered, speed, team shape
 
 ## Pipeline
 ```mermaid
 flowchart LR
-  A[Video GoPro 7] --> B[Sửa méo fisheye]
-  B --> C[Homography về sân 2D]
-  C --> D[Detect cầu thủ/bóng]
-  D --> E[Tracking + ID]
-  E --> F[Heatmap, tốc độ, đội hình]
+  A[GoPro 7 video] --> B[Fisheye correction]
+  B --> C[Homography to 2D pitch]
+  C --> D[Player/ball detection]
+  D --> E[Tracking + IDs]
+  E --> F[Heatmaps, speed, team shape]
 ```
 
-## Bắt đầu
+## Getting started
 ```bash
 uv sync
 uv run pitch-eye info path/to/video.MP4
-uv run pitch-eye calibrate path/to/video.MP4 --at 10 --date 20261011  # mở phiên outputs/<ngày>/<tên video>/, xem docs/calibration.md
-uv run pitch-eye detect path/to/video.MP4                    # YOLO -> outputs/<ngày>/<tên video>/detections.npz
-uv run pitch-eye track                                       # track theo đội -> tracks.csv
-uv run pitch-eye clean                                       # nối thành từng cầu thủ, xem docs/stitching.md
-uv run pitch-eye render                                      # vẽ kết quả lên video
-uv run pitch-eye analyze                                     # quãng đường, tốc độ, heatmap, PDF xếp hạng
-uv run pitch-eye sessions                                    # các video đã xử lý và bước đã chạy
+uv run pitch-eye calibrate path/to/video.MP4 --at 10 --date 20261011  # opens session outputs/<date>/<video>/, see docs/calibration.md
+uv run pitch-eye detect path/to/video.MP4                    # YOLO -> outputs/<date>/<video>/detections.npz
+uv run pitch-eye track                                       # team-aware tracking -> tracks.csv
+uv run pitch-eye clean                                       # join fragments into players, see docs/stitching.md
+uv run pitch-eye render                                      # draw the results on the video
+uv run pitch-eye analyze                                     # distance, speed, heatmaps, PDF ranking
+uv run pitch-eye sessions                                    # processed videos and the steps already run
 ```
 
-Mỗi video có một thư mục riêng `outputs/<ngày>/<tên video>/` (phiên, tên `YYYYMMDD/<tên video>`), một ngày có thể có nhiều video. Ngày trận lấy từ `--date YYYYMMDD` khi mở phiên mới (lệnh đầu tiên với video đó); nếu đồng hồ GoPro đã được chỉnh đúng thì ngày đọc tự động từ file MP4 (video mẫu ghi 2016-01-01 do chưa chỉnh giờ, nên phải truyền `--date`). Lần sau, lệnh có video tự tìm lại phiên theo tên file. Các lệnh còn lại dùng phiên gần nhất, hoặc phiên chỉ định bằng `-s 20261011/GX043492` (hoặc `-s GX043492` nếu chỉ một ngày có video tên đó). Đường dẫn video được lưu lại trong phiên, nên `clean` và `render` không cần nhập lại. Tên cầu thủ để ở `outputs/<ngày>/<tên video>/names.json` (xem docs/analytics.md).
+Each video gets its own folder, `outputs/<date>/<video>/` (a *session*, named `YYYYMMDD/<video>`), so one match day can hold several videos. The match date comes from `--date YYYYMMDD` when a session is created (the first command run on that video). If the GoPro clock is set correctly, the date is read from the MP4 file instead; the sample video reports 2016-01-01 because the clock was never set, so it needs `--date`. Afterwards, any command given the video finds its session by file name. Other commands use the most recent session, or the one passed with `-s 20261011/GX043492` (or just `-s GX043492` if only one day has a video with that name). The video path is stored in the session, so `clean` and `render` do not need it again. Player names go in `outputs/<date>/<video>/names.json` (see docs/analytics.md).
 
-Nếu camera đặt **đúng chỗ cũ**, có thể dùng lại calibration của video trước: `pitch-eye detect <video mới> --calibration outputs/<ngày>/<video cũ>/calibration.json`. Nếu camera đã dời chỗ thì phải chạy `calibrate` lại.
+If the camera stands **in exactly the same place** as before, the previous calibration can be reused: `pitch-eye detect <new video> --calibration outputs/<date>/<old video>/calibration.json`. If the camera has moved, run `calibrate` again.
 
-Cần file weights YOLO đặt ở `weights/yolo26m.pt` (tải từ Ultralytics).
+YOLO weights are expected at `weights/yolo26m.pt` (download from Ultralytics).
 
-## Tài liệu
-- [Calibration: click mốc sân](docs/calibration.md)
-- [Tracking + nối track](docs/stitching.md)
-- [Phân tích: quãng đường, tốc độ, heatmap, PDF](docs/analytics.md)
+## Documentation
+- [Calibration: clicking pitch landmarks](docs/calibration.md)
+- [Tracking and stitching](docs/stitching.md)
+- [Analytics: distance, speed, heatmaps, PDF](docs/analytics.md)
 
-## Cấu trúc (`src/pitch_eye/`)
+## Project layout (`src/pitch_eye/`)
 ```
-ingest/        # đọc video, cắt frame, hiệu chỉnh ống kính
-calibration/   # homography sân
-detection/     # detect cầu thủ, bóng
-tracking/      # gán ID
-analytics/     # chỉ số, heatmap
-viz/           # vẽ kết quả, dashboard
+ingest/        # video reading, frame extraction, lens correction
+calibration/   # pitch homography
+detection/     # player and ball detection
+tracking/      # ID assignment
+analytics/     # metrics, heatmaps
+viz/           # rendering, dashboard
 ```
 
-## Tham khảo
+## References
 - [roboflow/sports](https://github.com/roboflow/sports)
 - [SoccerTrack](https://github.com/AtomScott/SoccerTrack)
 - [floodlight](https://github.com/floodlight-sports/floodlight)

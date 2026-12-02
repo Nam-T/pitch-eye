@@ -1,215 +1,217 @@
-# Nối track (stitching): cùng một người sau khi mất hình
+# Track stitching: the same person after a lost detection
 
-`pitch-eye clean` biến track thô của tracker thành từng cầu thủ (`player_track`):
+English | [Tiếng Việt](stitching.vi.md)
 
-Toàn bộ luồng nằm trong `clean.py` (`clean_tracks`); `cli.py` chỉ ghi file và in kết quả.
+`pitch-eye clean` turns the tracker's raw tracks into one track per player (`player_track`):
+
+The whole flow lives in `clean.py` (`clean_tracks`); `cli.py` only writes files and prints results.
 
 ```mermaid
 flowchart LR
-    A[track thô] --> B[bỏ hàng lẻ đầu/đuôi]
-    B --> C[cắt chỗ track sống lại sau mất hình]
-    C --> D[cắt chỗ tráo sang đội kia]
-    D --> E[đội theo phiếu frame đứng riêng<br/>thiếu bằng chứng: chưa chắc]
-    E --> F[gộp box trùng]
-    F --> G[trả ID gốc khi bị bàn giao<br/>lặp tới 5 vòng]
-    G --> H[ngoại hình từ video]
-    H --> I[nối theo bậc, tốt nhất trước]
-    I --> J{nhìn lại từng mối nối:<br/>trước và sau có cùng ngoại hình?}
-    J -- không --> K[gỡ mối nối, cấm cặp đó] --> I
-    J -- có --> L[ghi ngược đội + ID cho cả chuỗi]
-    L --> M[kho ảnh cầu thủ: học từ chuỗi dài<br/>rà lại từng đoạn, nhận lại mảnh lẻ]
-    M --> N[điền vị trí lúc không detect được<br/>cột filled]
-    N --> O[làm mượt đường đi<br/>Kalman + RTS]
+    A[raw tracks] --> B[drop stray head/tail rows]
+    B --> C[cut where a track revives after a lost detection]
+    C --> D[cut where a track switches to the other team]
+    D --> E[team from isolated-frame votes<br/>not enough evidence: unsure]
+    E --> F[merge duplicate boxes]
+    F --> G[return the original ID after a handover<br/>repeat up to 5 rounds]
+    G --> H[appearance from video]
+    H --> I[stitch by tier, best first]
+    I --> J{review each join:<br/>same appearance before and after?}
+    J -- no --> K[undo the join, forbid that pair] --> I
+    J -- yes --> L[propagate team + ID back across the chain]
+    L --> M[player gallery: learn from long chains<br/>re-check each segment, reclaim fragments]
+    M --> N[fill positions where nothing was detected<br/>filled column]
+    N --> O[smooth trajectories<br/>Kalman + RTS]
 ```
 
 ```bash
-uv run pitch-eye clean                    # phiên gần nhất, video lấy từ phiên: có so ngoại hình
-uv run pitch-eye clean tracks.csv -o out.csv   # đường dẫn tự chọn, không video: chỉ nối mất hình <= 3s
+uv run pitch-eye clean                    # latest session, video taken from the session: appearance is compared
+uv run pitch-eye clean tracks.csv -o out.csv   # custom paths, no video: only stitches gaps <= 3s
 ```
 
-## 0. Tracking theo đội (`tracker.py`, trước `clean`)
-`pitch-eye detect` chạy YOLO một lần và lưu mọi box trong sân cùng màu thân áo (`outputs/<ngày>/<tên video>/detections.npz`). `pitch-eye track` học hai màu bib từ chính các box đó rồi chạy ByteTrack, chỉ mất vài giây nên có thể chỉnh và chạy lại thoải mái.
+## 0. Team-aware tracking (`tracker.py`, before `clean`)
+`pitch-eye detect` runs YOLO once and stores every on-pitch box together with its torso colour (`outputs/<date>/<video>/detections.npz`). `pitch-eye track` learns the two bib colours from those same boxes and then runs ByteTrack. It takes only a few seconds, so it can be tuned and re-run freely.
 
-ByteTrack thường chỉ ghép theo độ chồng box. Trên video mẫu, khi một track vừa mất hình, nó nhiều lần "sống lại" trên cầu thủ đội kia đứng đúng chỗ đó (giây ~24: track 4 vàng nhảy sang cầu thủ đỏ; giây ~51: track 100 vàng nhảy sang cầu thủ đỏ 13). Vì vậy tracker được sửa thành team-aware:
-- Mỗi box có nhãn kit: đội 0, đội 1, không bib (sat <= 0.05, hoặc áo có màu nhưng xa cả hai bib hơn 1.5 x `max_distance`), hoặc không rõ (bóng tối, quay lưng, bị che).
-- Mỗi track nhớ 90 phiếu kit gần nhất (~3s). Khi có >= 10 phiếu và >= 80% cùng một kit, kit của track được coi là **đã rõ**.
-- Track đã rõ kit **không bao giờ** được ghép với box có kit rõ và khác (ở cả vòng ghép box mạnh và vòng box yếu). Box "không rõ" vẫn ghép được, nên cầu thủ quay lưng hay đứng trong bóng không bị mất ID.
+Plain ByteTrack matches only on box overlap. On the sample video, a track that had just lost its detection repeatedly "revived" on an opposing player standing in exactly that spot (~24s: yellow track 4 jumped to a red player; ~51s: yellow track 100 jumped to red player 13). The tracker was therefore made team-aware:
+- Every box gets a kit label: team 0, team 1, no bib (sat <= 0.05, or a coloured shirt farther than 1.5 x `max_distance` from both bibs), or unknown (shadow, facing away, occluded).
+- Each track remembers its last 90 kit votes (~3s). Once it has >= 10 votes and >= 80% of them agree on one kit, the track's kit is considered **confirmed**.
+- A track with a confirmed kit is **never** matched to a box with a different confirmed kit (in both the high-score and low-score box matching rounds). "Unknown" boxes can still be matched, so players who face away or stand in shadow do not lose their ID.
 
-`split.py` vẫn chạy trong `clean` làm lưới an toàn cho các cú nhảy lọt qua (ví dụ track mới chưa đủ phiếu).
+`split.py` still runs inside `clean` as a safety net for jumps that slip through (for example, a new track that does not yet have enough votes).
 
-## 1. Phân đội (`teams.py`)
-k-means 2 cụm trên màu thân áo (Lab a, b). Track chỉ thuộc một đội khi màu **đủ gần** màu bib đội đó (<= 0.6 x khoảng cách giữa hai màu bib). Áo màu khác (thủ môn áo xanh dương) → `team = -1`, không bị ép vào đội gần nhất. Thủ môn cũng là người cần nối, nên gán sai đội làm thủ môn bị đổi ID (hai đoạn khác đội thì không bao giờ nối).
+## 1. Team assignment (`teams.py`)
+2-cluster k-means on torso colour (Lab a, b). A track belongs to a team only when its colour is **close enough** to that team's bib colour (<= 0.6 x the distance between the two bib colours). Other shirt colours (the goalkeeper in blue) → `team = -1`, rather than being forced into the nearest team. Goalkeepers also need stitching, so assigning a goalkeeper to the wrong team changes their ID (two segments from different teams are never stitched).
 
-## 1b. Chưa chắc thì chưa kết luận, rồi suy ngược (`split.vote_teams`, `stitch.py`)
-Màu đội của một track chỉ được tin từ các frame cầu thủ **đứng tách riêng** (box không chạm ai). Ở video mẫu, lúc 10s cầu thủ đỏ 1 bị ép sát cầu thủ vàng 42: trong 13 frame thì 12 frame đọc ra màu vàng (màu bib của người bên cạnh), chỉ có 1 frame đứng riêng. Hệ thống đã kết luận "đội vàng, ID 41".
+## 1b. Unsure means no verdict yet, then infer backwards (`split.vote_teams`, `stitch.py`)
+A track's team colour is trusted only from frames where the player is **standing alone** (the box touches no other box). In the sample video at 10s, red player 1 is pressed against yellow player 42: in 13 frames, 12 read as yellow (the bib colour of the player next to him), and only 1 frame was isolated. The system had concluded "yellow team, ID 41".
 
-Luật (`vote_teams`): đội của track **chỉ** tính từ phiếu kit của các frame đứng riêng (cùng nhãn kit với tracker: đội 0, đội 1, không bib). < 5 phiếu, hoặc kit nhiều nhất < 70% phiếu → `team = -3` (**chưa chắc**); đa số "không bib" → `-1`.
+Rule (`vote_teams`): a track's team is computed **only** from the kit votes of isolated frames (same kit labels as the tracker: team 0, team 1, no bib). < 5 votes, or the top kit has < 70% of the votes → `team = -3` (**unsure**); a "no bib" majority → `-1`.
 
-Trước đây đội lấy từ trung vị màu thân áo của cả track. Cầu thủ chạy qua vùng đèn chói thì bib bạc màu, trung vị rơi xuống "không bib" và video vẽ khung **trắng** cho cầu thủ vàng/đỏ (ở video mẫu: track 159 đỏ, 272 vàng). Theo phiếu, mọi track >= 15s của video mẫu có >= 94% phiếu cho một kit; chỉ hai thủ môn là "không bib".
+Previously the team came from the median torso colour over the whole track. When a player ran through a glare zone the bib washed out, the median fell to "no bib", and the video drew a **white** box for a yellow/red player (in the sample video: red track 159, yellow track 272). With voting, every track >= 15s in the sample video has >= 94% of its votes for one kit; only the two goalkeepers are "no bib".
 
-Track chưa chắc **không bị ép vào đội nào**. Bước nối được phép nối nó theo vị trí với chuỗi của đội bất kỳ, rồi chuỗi đó **ghi ngược** đội và ID của mình cho nó. Một chuỗi không bao giờ chứa cả hai màu bib: nếu trong cùng một vòng nối mà đỏ → chưa chắc → vàng, thì mối nối thứ hai bị bỏ. Track không nối được vào đâu thì giữ -3, video vẽ màu xám kèm nhãn `?<id>`, chờ bước gán tên.
+An unsure track is **not forced into any team**. The stitching step may join it by position to a chain from either team, and that chain then **propagates** its team and ID back onto it. A chain never contains both bib colours: if within one stitching round red → unsure → yellow occurs, the second join is dropped. A track that cannot be joined to anything keeps -3; the video draws it in grey with the label `?<id>`, awaiting the naming step.
 
-Đã thử và bỏ: cho tracker bỏ qua màu của box đang chạm box khác. Cách này làm mất chặn đổi đội đúng lúc hai người chạm nhau; ở video mẫu, lúc 51s một track đỏ đã đi sang cầu thủ vàng. Tracker vẫn chặn cả lúc chạm nhau; track bị cắt nhầm vì màu bẩn thì được luật trên sửa lại.
+Tried and dropped: letting the tracker ignore the colour of boxes that touch another box. This removed the team-switch block exactly when two players touch; in the sample video at 51s a red track moved onto a yellow player. The tracker still blocks while players touch; tracks that get wrongly cut because of contaminated colour are repaired by the rule above.
 
-## 1c. Hàng lẻ đầu/đuôi (`split.trim_stray_ends`)
-ByteTrack đôi khi "hồi sinh" một track đã mất lên một box bất kỳ trong 1–2 frame rồi mất lại. Đầu hoặc đuôi track có <= 3 hàng, tách khỏi phần còn lại >= 0.3s, sẽ bị bỏ. Ở video mẫu, một hàng như vậy ở cuối track của cầu thủ 4 (25.46s, sau 0.8s mất hình) làm track này chồng thời gian với đoạn tiếp theo nên không nối được. Luật này chạm vào 6 track.
+## 1c. Stray head/tail rows (`split.trim_stray_ends`)
+ByteTrack sometimes "revives" a lost track on an arbitrary box for 1–2 frames and then loses it again. A head or tail of a track with <= 3 rows, separated from the rest by >= 0.3s, is dropped. In the sample video, one such row at the end of player 4's track (25.46s, after a 0.8s gap) made the track overlap in time with the next segment, so it could not be stitched. This rule affects 6 tracks.
 
-## 1d. Track sống lại sau mất hình là đoạn mới (`split.split_at_gaps`)
-Khi một track mất hình, ByteTrack giữ nó 2s và có thể "hồi sinh" nó trên **bất kỳ ai** đứng gần chỗ đó, kể cả đồng đội. Ở video mẫu, track 336 mất 0.8s rồi sống lại trên một người khác lúc 100.1s, và người đó mang luôn ID cũ. Vì vậy mọi chỗ track mất hình >= 0.5s đều bị cắt thành đoạn mới. Bước nối sau đó quyết định lại, với đủ bằng chứng vị trí + ngoại hình, xem đoạn sau có phải người cũ không. Nếu đúng người thì đoạn được nối lại ngay (mất hình ngắn, cùng chỗ), nên luật này không làm vỡ chuỗi. Video mẫu có 23 chỗ cắt như vậy.
+## 1d. A track revived after a lost detection is a new segment (`split.split_at_gaps`)
+When a track loses its detection, ByteTrack keeps it for 2s and can "revive" it on **anyone** standing near that spot, teammates included. In the sample video, track 336 was lost for 0.8s and then revived on a different person at 100.1s, who carried over the old ID. Therefore every gap >= 0.5s in a track is cut into a new segment. The stitching step then decides again, with full position + appearance evidence, whether the later segment is the same person. If it is, the segment is rejoined right away (short gap, same place), so this rule does not break chains. The sample video has 23 such cuts.
 
-## 2. Cắt chỗ tráo ID (`split.py`)
-Tracker đôi khi nhảy từ người này sang người khác (chen nhau ở khung thành, chạy cắt qua nhau). Mỗi frame của track **bỏ phiếu màu bib** nó thấy (frame chạm box khác, hoặc thân áo ít màu, không bỏ phiếu). Đọc chuỗi phiếu trên **toàn bộ track**; một màu phải giữ liên tục >= 2s (>= 15 phiếu) mới tính là một người; chỗ chuyển hẳn sang màu bib đội kia thì cắt.
+## 2. Cutting at ID swaps (`split.py`)
+The tracker sometimes jumps from one person to another (crowding at the goal, players crossing paths). Every frame of a track **votes for the bib colour** it sees (frames that touch another box, or where the torso has little colour, do not vote). The vote sequence is read over the **whole track**; a colour must hold continuously for >= 2s (>= 15 votes) to count as one person; where it switches fully to the other team's bib colour, the track is cut.
 
-Đo trên trận thật:
-- Tracker có lần nhảy sang người khác rồi nhảy về mà hai box **không hề chạm nhau**, nên phải đọc cả track chứ không chỉ lúc chạm.
-- Lật màu < 2s đều là báo nhầm: đối thủ không được detect chạy qua trước mặt, ánh sáng, box trôi ra cỏ ở cuối track. Tráo thật giữ màu đội kia nhiều giây.
-- Phiếu "không bib" bị bỏ: bib trong bóng tối và áo xanh của thủ môn đều lúc trên lúc dưới ngưỡng màu.
-- **Không dùng ngoại hình (áo trong) để cắt**: thay đổi lớn nhất trước/sau một lúc rủi ro hóa ra là CÙNG một người chạy từ vùng sáng sang vùng tối. Ánh sáng làm ngoại hình đổi nhiều hơn khác biệt giữa hai đồng đội.
+Measured on a real match:
+- The tracker sometimes jumped to another person and back while the two boxes **never touched**, so the whole track must be read, not only the moments of contact.
+- Colour flips < 2s were all false alarms: an undetected opponent running in front, lighting, a box drifting onto the grass at the end of a track. Real swaps hold the other team's colour for many seconds.
+- "No bib" votes are discarded: bibs in shadow and the goalkeeper's blue shirt both hover around the colour threshold.
+- **Appearance (undershirt) is not used for cutting**: the largest before/after change at a risky moment turned out to be the SAME person running from a bright area into a dark one. Lighting changes appearance more than the difference between two teammates.
 
-Giới hạn: tráo giữa hai người **cùng đội** chưa cắt được; tráo ngắn < 2s giữ nguyên.
+Limitations: swaps between two players of the **same team** are not cut yet; short swaps < 2s are left as is.
 
-## 3. Gộp box trùng (`duplicates.py`)
-Khi có người đi ngang trước mặt cầu thủ, detector lúc vẽ một box to bao cả hai, lúc vẽ box riêng cho cầu thủ, và tracker cấp ID mới cho box thứ hai. Hai ID **thay phiên nhau trên CÙNG một người** (video mẫu: cầu thủ 5 lúc là 5, lúc là 72). Track ngắn (<= 10s), cùng đội, luôn ở gần (trung vị <= 2.5m) một track dài hơn và **hiếm khi có mặt cùng frame** với nó (<= 30% frame) → gộp vào track đó; frame có cả hai thì bỏ box trùng.
+## 3. Merging duplicate boxes (`duplicates.py`)
+When someone passes in front of a player, the detector sometimes draws one large box covering both and sometimes a separate box for the player, and the tracker assigns a new ID to the second box. The two IDs **alternate on the SAME person** (sample video: player 5 is sometimes 5, sometimes 72). A short track (<= 10s), same team, always close (median <= 2.5m) to a longer track and **rarely present in the same frame** as it (<= 30% of frames) → merged into that track; in frames where both exist, the duplicate box is dropped.
 
-Hai đồng đội chạy cạnh nhau thì khác: cả hai được detect trong cùng frame (> 90%), nên không bị gộp. Video mẫu: 4 box trùng (44/72 đo được 11% frame chung, các cặp đồng đội gần nhau 74–100%).
+Two teammates running side by side are different: both are detected in the same frames (> 90%), so they are not merged. Sample video: 4 duplicate boxes (44/72 measured 11% shared frames; close teammate pairs 74–100%).
 
-## 3b. Trả về ID gốc khi bị bàn giao (`duplicates.py`, `find_handovers`)
-Tracker đôi khi cấp ID mới cho một cầu thủ **trong khi ID cũ vẫn còn sống**, rồi ID cũ tắt và ID mới đi tiếp. Bước nối không bao giờ nối hai đoạn chồng nhau về thời gian, nên trước đây cầu thủ mất luôn ID gốc, còn đoạn mới thì bị nối nhầm vào người khác. Ví dụ ở video mẫu: lúc 34.8s track 147 nhận cầu thủ đang mang ID 42, và chuỗi của cầu thủ 4 "cướp" lấy đoạn đó.
+## 3b. Returning the original ID after a handover (`duplicates.py`, `find_handovers`)
+The tracker sometimes assigns a new ID to a player **while the old ID is still alive**; then the old ID ends and the new ID continues. Stitching never joins two segments that overlap in time, so previously the player lost the original ID, and the new segment was stitched to the wrong person. Example from the sample video: at 34.8s track 147 takes over the player carrying ID 42, and player 4's chain "steals" that segment.
 
-Luật: đoạn B bắt đầu trong lúc A còn sống, A tắt trong vòng <= 2s sau đó, B sống lâu hơn A, cùng đội, và trong lúc cả hai cùng sống thì hai box là một người. Khi đó B **đổi về ID của A**; frame nào có cả hai thì giữ box của ID gốc. Bàn giao nối tiếp (A→B→C) đều về A; mỗi ID nhận/bàn giao nhiều nhất một lần (box trùng nhau nhất thắng).
+Rule: segment B starts while A is still alive, A ends within <= 2s afterwards, B lives longer than A, same team, and while both are alive the two boxes are one person. Then B **takes A's ID**; in frames where both exist, the original ID's box is kept. Chained handovers (A→B→C) all return to A; each ID receives/hands over at most once (the most overlapping box wins).
 
-"Cùng một người" nghĩa là thỏa **một trong ba** điều kiện:
+"The same person" means satisfying **one of three** conditions:
 
-| Cách đo (trung vị lúc cùng sống) | Cùng người (xem ảnh) | Khác người (xem ảnh) | Ngưỡng |
+| Measure (median while both alive) | Same person (checked visually) | Different person (checked visually) | Threshold |
 |---|---|---|---|
-| Khoảng cách trên sân | 0.07–0.48m | >= 1.2m | <= 0.6m |
-| IoU box trên ảnh | 0.49–0.82 | <= 0.32 | >= 0.45 |
-| Lệch đỉnh đầu (đơn vị: bề rộng box) | 0.09–0.29 | >= 0.33 | <= 0.25 |
+| Distance on the pitch | 0.07–0.48m | >= 1.2m | <= 0.6m |
+| Image box IoU | 0.49–0.82 | <= 0.32 | >= 0.45 |
+| Head-top offset (unit: box width) | 0.09–0.29 | >= 0.33 | <= 0.25 |
 
-Cần IoU vì ở biên xa, khi chân cầu thủ bị người khác che thì box co lại và điểm chân nhảy đi hàng mét. Ca giây 51 ở video mẫu: cầu thủ 13 lệch 4.3m trên sân nhưng IoU 0.54. Cần đo đỉnh đầu vì có lúc một box chỉ ôm thân trên còn box kia ôm cả chân: IoU thấp, điểm chân lệch xa, nhưng đầu vẫn trùng.
+IoU is needed because on the far side, when a player's feet are occluded by someone else, the box shrinks and the foot point jumps by metres. The 51s case in the sample video: player 13 is 4.3m apart on the pitch but has IoU 0.54. The head top is needed because sometimes one box covers only the upper body while the other includes the legs: low IoU, foot points far apart, but the heads still coincide.
 
-- Đội phải hợp nhau: cùng đội, hoặc một bên "chưa chắc".
-- ID **mới** mà đội "chưa chắc" thì không được nhận cầu thủ. Ở video mẫu đó là box ôm hai người (track 120 lúc 27–29s): cho nó nhận ID thì đường đi của cầu thủ bị kéo lệch theo box.
-- Bàn giao được tìm lặp lại tới 5 vòng (gộp xong thì tóm tắt track lại rồi tìm tiếp), vì sau khi cắt chỗ sống lại (mục 1d) một cầu thủ có thể qua nhiều lần bàn giao liên tiếp.
+- Teams must be compatible: same team, or one side "unsure".
+- A **new** ID whose team is "unsure" may not take over a player. In the sample video that is a box covering two people (track 120 at 27–29s): letting it take the ID would pull the player's trajectory along with the box.
+- Handovers are searched repeatedly for up to 5 rounds (after merging, tracks are re-summarised and the search continues), because after cutting at revivals (section 1d) a player can go through several consecutive handovers.
 
-## 4. Ngoại hình (`appearance.py`)
-Histogram màu Lab của **tay áo trong (phần ngoài bib), quần, tất/ống chân, giày**, bỏ pixel cỏ, cân bằng sáng CLAHE. Lấy mẫu mọi box rõ (không chạm box khác, conf >= 0.5, cao >= 60px) mỗi 5 frame trong **một lượt đọc video**; mỗi track gộp từ 70% crop nét nhất. < 6 crop → không biết ngoại hình.
+## 4. Appearance (`appearance.py`)
+Lab colour histograms of the **undershirt sleeves (outside the bib), shorts, socks/shins, and shoes**, with grass pixels removed and CLAHE brightness equalisation. Every clear box (touching no other box, conf >= 0.5, height >= 60px) is sampled every 5 frames in **a single pass over the video**; each track is aggregated from its sharpest 70% of crops. < 6 crops → appearance unknown.
 
-Đo (cùng người: đầu vs cuối một track dài; khác người: đồng đội cùng bib có mặt cùng lúc):
+Measured (same person: start vs end of a long track; different person: teammates with the same bib present at the same time):
 
-| Khoảng cách ngoại hình | <= 0.22 | <= 0.30 | <= 0.45 |
+| Appearance distance | <= 0.22 | <= 0.30 | <= 0.45 |
 |---|---|---|---|
-| Giữ được cặp cùng người | 23% | 70% | ~100% |
-| Lọt cặp khác người | 0.4% | 6% | 54% |
+| Same-person pairs kept | 23% | 70% | ~100% |
+| Different-person pairs let through | 0.4% | 6% | 54% |
 
-Đã thử và loại: chuẩn hóa sáng theo màu cỏ (sân cắt sọc), đặc trưng YOLO (AUC ~0.65), model re-ID OSNet/OSNet-AIN có sẵn (AUC ~0.80, kém so màu với góc quay từ trên cao).
+Tried and rejected: brightness normalisation against grass colour (the pitch is mowed in stripes), YOLO features (AUC ~0.65), off-the-shelf OSNet/OSNet-AIN re-ID models (AUC ~0.80, worse than colour comparison from a high camera angle).
 
-## 5. Luật nối (`stitch.py`, mất hình càng lâu càng khắt khe)
+## 5. Stitching rules (`stitch.py`, the longer the gap, the stricter)
 
-| Bậc | Mất hình | Điều kiện | Tình huống |
+| Tier | Gap | Conditions | Scenario |
 |---|---|---|---|
-| short | <= 3s | cùng đội, chạy kịp (8 m/s + 3m), ngoại hình <= 0.45 nếu biết | bị che, chen nhau; ngoại hình **chặn thay người nhanh** |
-| medium | <= 10s | như trên + ngoại hình **bắt buộc** <= 0.30 | mất dấu giữa sân |
-| long | không giới hạn | ngoại hình <= 0.22 **và** hơn mọi ứng viên khác >= 0.03 | **ra uống nước rồi vào lại** |
+| short | <= 3s | same team, reachable (8 m/s + 3m), appearance <= 0.45 if known | occlusion, crowding; appearance **blocks quick substitutions** |
+| medium | <= 10s | as above + appearance **required** <= 0.30 | lost track mid-pitch |
+| long | unlimited | appearance <= 0.22 **and** better than every other candidate by >= 0.03 | **leaves for a drink and comes back** |
 
-**Không ai biến mất giữa sân.** Thay người và ra uống nước đều diễn ra ở vạch sân. Nếu điểm mất VÀ điểm hiện lại đều cách mọi vạch >= 2m, mất hình <= 10s và chạy kịp tới, thì ngoại hình **không được chặn**, chỉ dùng để xếp hạng ứng viên (link ghi `interior: true`). Video mẫu: cầu thủ quay lưng về camera khi dốc bóng, mất detect 1.5s, ngoại hình đo được 0.48 (vượt ngưỡng chặn 0.45) dù đúng người.
+**Nobody vanishes mid-pitch.** Substitutions and drink breaks both happen at the pitch lines. If both the point of disappearance AND the point of reappearance are >= 2m from every line, the gap is <= 10s and the distance is reachable, then appearance **may not block** the join and is used only to rank candidates (the link records `interior: true`). Sample video: a player dribbling with his back to the camera lost detection for 1.5s, with a measured appearance distance of 0.48 (above the 0.45 block threshold) even though it was the same person.
 
-- **Không ai biến mất giữa sân, nhưng cũng không nối mù**: nếu bậc đòi ngoại hình (medium, long) mà một bên chưa đo được ngoại hình, luật giữa sân không được bỏ qua yêu cầu đó. Ở video mẫu, 295 → 348 (mất 10s) từng được nối chỉ nhờ "ở giữa sân", và đó là hai người khác nhau.
-- Track "chưa chắc" mà không có ngoại hình chỉ được nối khi mất hình <= 1s và lệch <= 2m. Box ôm hai người lúc 100s (track 349) từng nhảy vào chuỗi của cầu thủ 8 theo cách đó.
-- Mỗi bậc ghép một-một theo kiểu **tốt nhất trước** (greedy theo chi phí): cặp chắc nhất được nối trước. Hungarian tối ưu tổng chi phí, nên có lúc đổi một cặp rõ ràng lấy hai cặp đáng ngờ. Ghép chạy trên các chuỗi đã nối ở bậc trước; ngoại hình chuỗi gộp từ mọi đoạn.
-- Hai track có mặt cùng lúc không bao giờ bị nối (là hai người).
-- Sai số vị trí 3m: ở sát khung thành lưới che chân, điểm chân lệch (thủ môn "đứng sau vạch" -1.2m).
-- Track rác: < 1s, hoặc conf trung bình < 0.5, hoặc **ngắn <= 3s mà conf < 0.6**. Ở video mẫu, track ngắn có conf thấp là box ôm hai người cùng lúc (bib vàng và đỏ chung một box). Nối nó vào chuỗi sẽ đưa ID của người này sang người kia (ca cầu thủ 4 lúc 25s). Track ngắn thật (cầu thủ đứng sau lưới) có conf >= 0.65.
-- **Người ngoài biên** (cổ vũ, dự bị khởi động): < 50% thời gian trong vạch sân (dung sai 0.5m) → bỏ, ghi vào `sideline_tracks`.
+- **Nobody vanishes mid-pitch, but no blind joins either**: if the tier requires appearance (medium, long) and one side has no measured appearance, the mid-pitch rule may not bypass that requirement. In the sample video, 295 → 348 (10s gap) was once stitched purely for being "mid-pitch", and they were two different people.
+- An "unsure" track without appearance may only be stitched when the gap is <= 1s and the offset <= 2m. A box covering two people at 100s (track 349) once jumped into player 8's chain this way.
+- Each tier does one-to-one matching **best first** (greedy by cost): the most certain pair is joined first. Hungarian optimises total cost, so it sometimes trades one clear pair for two doubtful ones. Matching runs on the chains already stitched in the previous tier; a chain's appearance is aggregated over all its segments.
+- Two tracks present at the same time are never stitched (they are two people).
+- 3m position tolerance: right at the goal, the net hides the feet and the foot point is offset (goalkeeper "standing behind the line" at -1.2m).
+- Junk tracks: < 1s, or mean conf < 0.5, or **short <= 3s with conf < 0.6**. In the sample video, short low-conf tracks were boxes covering two people at once (yellow and red bibs in one box). Stitching one into a chain would carry one person's ID over to the other (the player 4 case at 25s). Genuinely short tracks (a player standing behind the net) have conf >= 0.65.
+- **People off the pitch** (spectators, substitutes warming up): < 50% of their time inside the pitch lines (0.5m tolerance) → dropped and recorded in `sideline_tracks`.
 
-### Nhìn lại (truy vết ngược, `review_chains`)
-Nối xong, mỗi mối nối được kiểm tra bằng **toàn bộ** những gì đã thấy: ngoại hình gộp của mọi đoạn **trước** mối nối so với mọi đoạn **sau** nó, trên cả chuỗi. Một đoạn ngắn có thể trông giống nhầm người, nhưng sau 30s quan sát thêm thì hai phía phải giống nhau nếu là một người. Mối nối tệ nhất có khoảng cách > 0.42 thì bị gỡ; cặp đó bị cấm và toàn bộ việc nối chạy lại. Lặp tối đa 5 vòng; các lần gỡ ghi vào `.meta.json` (`reviewed`).
+### Review (backward check, `review_chains`)
+After stitching, each join is checked against **everything** observed: the aggregated appearance of all segments **before** the join versus all segments **after** it, over the whole chain. A short segment can look like the wrong person, but after 30s more of observation both sides must look alike if they are one person. If the worst join has a distance > 0.42 it is undone; that pair is forbidden and the whole stitching runs again. Up to 5 rounds; undone joins are recorded in `.meta.json` (`reviewed`).
 
-| Trước/sau mối nối (gộp cả chuỗi) | Khoảng cách |
+| Before/after the join (aggregated over the chain) | Distance |
 |---|---|
-| Cùng người (xem ảnh) | <= 0.35 (một ca ảnh mờ 0.38) |
-| Khác người (xem ảnh) | 0.48–0.50 |
+| Same person (checked visually) | <= 0.35 (one blurry case at 0.38) |
+| Different person (checked visually) | 0.48–0.50 |
 
-Ở lần chạy hiện tại không còn mối nối nào bị gỡ: các lỗi nó từng bắt (nối mù, box hai người) đã bị chặn từ gốc ở các luật trên. Nó vẫn chạy như lưới an toàn.
+In the current run no join is undone any more: the errors it used to catch (blind joins, two-person boxes) are now blocked at the source by the rules above. It still runs as a safety net.
 
-Nguyên tắc: **nối nhầm tệ hơn bỏ sót**. Nối nhầm gộp số liệu hai người; bỏ sót thì sửa ở bước gán tên thủ công. Ngưỡng medium/long được siết sau khi xem ảnh: mọi link dài đúng người có khoảng cách <= 0.21, một link sai ở 0.254; một link medium sai ở 0.353.
+Principle: **a wrong join is worse than a missed one**. A wrong join merges two people's stats; a missed one is fixed in the manual naming step. The medium/long thresholds were tightened after visual inspection: every correct long link has a distance <= 0.21, one wrong link was at 0.254; one wrong medium link was at 0.353.
 
-## 6. Kho ảnh cầu thủ (`identity.py`, sau khi nối)
-Histogram màu cố định chỉ phân biệt đồng đội ở mức AUC ~0.90, vì ánh sáng ở các vùng sân làm màu của một người đổi nhiều ngang khác biệt giữa hai đồng đội. Nhưng sau khi nối, các chuỗi dài (>= 30s) chính là **album ảnh của từng cầu thủ trong trận này**, chụp từ mọi phía và ở mọi vùng sân. LDA trên các crop đó học ra màu nào phân biệt **đúng những người này**, màu nào chỉ đổi theo ánh sáng/tư thế.
+## 6. Player gallery (`identity.py`, after stitching)
+Fixed colour histograms separate teammates only at AUC ~0.90, because lighting across different areas of the pitch changes one person's colours as much as the difference between two teammates. But after stitching, the long chains (>= 30s) are effectively **a photo album of each player in this match**, taken from every side and in every area of the pitch. LDA on those crops learns which colours distinguish **exactly these people** and which colours only vary with lighting/pose.
 
-Đo trên video mẫu, mỗi lần che một đoạn 5s của một cầu thủ khỏi album, rồi hỏi "đoạn này là ai trong cả đội" (không dùng vị trí hay thời gian):
+Measured on the sample video by holding out a 5s segment of one player from the album at a time, then asking "who in the whole team is this segment" (without using position or time):
 
-| Cách so | AUC | Giữ được cặp cùng người khi chỉ 1% cặp khác người lọt |
+| Comparison method | AUC | Same-person pairs kept at 1% different-person pairs let through |
 |---|---|---|
-| Histogram màu (stitch hiện tại) | 0.89 | 47% |
-| Gộp theo góc nhìn trước/sau/trái/phải (theo hướng chạy) | 0.89 | — |
-| So với crop giống nhất trong kho | 0.89–0.91 | 34–42% |
-| So crop cùng vùng sân | 0.90–0.92 | 48–49% |
-| **Học từ album của trận (LDA)** | **0.96–0.97** | **64%** |
+| Colour histogram (current stitch) | 0.89 | 47% |
+| Aggregated by view front/back/left/right (by running direction) | 0.89 | — |
+| Against the most similar crop in the gallery | 0.89–0.91 | 34–42% |
+| Against crops from the same pitch area | 0.90–0.92 | 48–49% |
+| **Learned from the match album (LDA)** | **0.96–0.97** | **64%** |
 
-Đoán người gần nhất: đúng 95.3%. Chỉ nhận khi người gần nhất **rõ ràng** gần hơn người thứ hai (tỉ lệ >= 1.6) và khoảng cách <= 0.20: đúng 99.2% (2 sai / 249), nhận 89% số đoạn.
+Guessing the nearest person: 95.3% correct. Accepting only when the nearest person is **clearly** closer than the second (ratio >= 1.6) and the distance <= 0.20: 99.2% correct (2 wrong / 249), accepting 89% of segments.
 
-Lưu theo góc nhìn (trước/sau/trái/phải) **đã thử và không giúp**: chia nhỏ theo góc làm mỗi phần ít ảnh hơn nên nhiễu hơn, và cái giới hạn là đặc trưng màu chứ không phải cách gộp. Học từ album thì giải quyết đúng chỗ đó.
+Storing by view (front/back/left/right) **was tried and did not help**: splitting by view leaves fewer images per part, so it is noisier, and the bottleneck is the colour feature, not the aggregation. Learning from the album addresses exactly that.
 
-Hai việc, cả hai dùng luật chặt ở trên:
-- **Rà ngược**: mỗi đoạn của chuỗi dài được so với album học **không có nó** (cầu thủ còn >= 30 crop). Đoạn nào rõ ràng là người khác thì bị tách ra thành mảnh riêng.
-- **Nhận lại người xuất hiện lại**: mảnh lẻ (>= 6 crop) được gán cho cầu thủ trong album nếu rõ ràng là người đó, người đó không có mặt trên sân cùng lúc, và chạy kịp tới (8 m/s + 3m).
+Two tasks, both using the strict rule above:
+- **Backward check**: each segment of a long chain is compared with the album learned **without it** (the player still has >= 30 crops). A segment that is clearly someone else is split off into its own fragment.
+- **Re-identifying returning players**: a fragment (>= 6 crops) is assigned to a player in the album if it is clearly that player, that player is not on the pitch at the same time, and the distance is reachable (8 m/s + 3m).
 
-### Chưa thay người thì không có người mới (`--no-subs-before SECONDS`)
-Đây là thông tin của trận, chỉ người xem mới biết. Ví dụ ở video mẫu, người thay đầu tiên vào sân lúc 2:03 thì truyền `--no-subs-before 123`. Trước mốc đó, mọi mảnh lẻ **phải** là một trong những người đang đá. Mảnh được gán (ghi `roster`) cho người duy nhất / gần nhất trong số những người **có thể** là nó (cùng đội, không có mặt trên sân lúc đó, chạy kịp tới), với ngưỡng nới: khoảng cách <= 0.25, và nếu có nhiều người có thể thì tỉ lệ >= 1.3. Ở mức đó, phép thử không loại trừ ai cũng đúng 98.1%. Thêm hai chặn:
-- Trong cả đội, người mảnh này **giống nhất** phải là một trong những người có thể ở đó. Nếu mảnh giống nhất một người đang có mặt trên sân, nó không bị ép vào ai.
-- Mảnh "chưa chắc" (box ôm hai người) không bao giờ bị ép.
+### No substitution means no new player (`--no-subs-before SECONDS`)
+This is match information that only a viewer knows. For example, in the sample video the first substitute enters at 2:03, so pass `--no-subs-before 123`. Before that cutoff, every fragment **must** be one of the players already playing. The fragment is assigned (recorded as `roster`) to the only / nearest player among those who **could** be it (same team, not on the pitch at that moment, reachable), with relaxed thresholds: distance <= 0.25, and if several players are possible, ratio >= 1.3. At that level, the test without excluding anyone is 98.1% correct. Two additional guards:
+- Across the whole team, the person this fragment is **most similar to** must be one of the people who could be there. If the fragment is most similar to someone currently on the pitch, it is not forced onto anyone.
+- An "unsure" fragment (a box covering two people) is never forced.
 
-Video mẫu (`--no-subs-before 123`): mảnh 422 (115.6–122.7s) chỉ có thể là cầu thủ đỏ 13. Ngoại hình khớp (0.16), ảnh xác nhận cùng áo trong tay dài navy và quần tối → gán về 13. Mảnh 449 bắt đầu lúc 122.7s (2:03), áo cam, là người vào thay: giữ ID mới, và 13 rời sân đúng lúc đó.
+Sample video (`--no-subs-before 123`): fragment 422 (115.6–122.7s) can only be red player 13. Appearance matches (0.16), and the images confirm the same long-sleeved navy undershirt and dark shorts → assigned back to 13. Fragment 449 starts at 122.7s (2:03), orange shirt, and is the substitute: it keeps its new ID, and 13 leaves the pitch at exactly that moment.
 
-Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Không có `--no-subs-before`, mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
+Sample video: 67 segments checked, **none identified as someone else**. This is a check independent of the stitching step, and it confirms the chains. Without `--no-subs-before`, fragment 422 is most similar to player 13 (distance 0.16) but the ratio is only 1.39 < 1.6, so it stays separate. `.meta.json` records every split/reclaim under `identifications`.
 
-## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
-Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:
+## 7. Nobody vanishes from the map (`fill.py`)
+A player on the pitch cannot vanish, but the detector flickers: occlusion by teammates, running into the blind spot below the camera, motion blur during sprints. Left empty, every statistic (time on pitch, distance, heatmap, formation) would read it as "not playing". `clean` adds a row for each missing frame, with a `filled` column:
 
-| `filled` | Nghĩa | Vị trí |
+| `filled` | Meaning | Position |
 |---|---|---|
-| 0 | detect được | đo |
-| 1 | giữa hai lần thấy cùng một người | nội suy thẳng; quãng đường chạy bị tính **thiếu** chứ không bịa thêm |
-| 2 | trước lần thấy đầu / sau lần thấy cuối, khi trận cho biết người đó đang đá (`--no-subs-before`) | giữ vị trí gần nhất đã biết: chỉ biết là có trên sân, không biết ở đâu |
+| 0 | detected | measured |
+| 1 | between two sightings of the same person | linear interpolation; running distance is **under**counted rather than invented |
+| 2 | before the first / after the last sighting, when the match tells us the person is playing (`--no-subs-before`) | hold the last known position: we only know they are on the pitch, not where |
 
-Không điền:
-- Mất hình > 20s mà lúc mất lẫn lúc hiện lại đều cách vạch <= 2m: coi là ra ngoài (uống nước).
-- Track "chưa chắc" (box ôm hai người).
-- Hàng giữ vị trí (2) không bao giờ làm một đội có quá 6 người mặc bib (hai thủ môn ở nhóm không bib) và ưu tiên người xuất hiện sớm nhất. Ở video mẫu, người vào thay được thấy lần đầu lúc 122.7s, trước mốc 123s, nên nếu không có ràng buộc này thì người đó bị "giữ" từ đầu trận.
+Not filled:
+- Gaps > 20s where both the disappearance and the reappearance are <= 2m from a line: treated as leaving the pitch (drink break).
+- "Unsure" tracks (boxes covering two people).
+- Hold-position rows (2) never give a team more than 6 bib-wearing players (the two goalkeepers are in the no-bib group), and the earliest-appearing player takes priority. In the sample video the substitute is first seen at 122.7s, before the 123s cutoff, so without this constraint they would be "held" from the start of the match.
 
-Hàng điền có `track_id = -1`, `confidence = 0`, **không có box ảnh**. Video vẽ chúng thành chấm **rỗng** trên bản đồ và không vẽ box. `--no-fill` để tắt.
+Filled rows have `track_id = -1`, `confidence = 0`, and **no image box**. The video draws them as **hollow** dots on the map and draws no box. Use `--no-fill` to disable.
 
-Video mẫu (`--no-subs-before 123`): thêm 6971 hàng (~3.9 phút-người). Trước 2:03, **mọi frame có đủ 6 + 6 người mặc bib và 2 thủ môn**. Sau 2:03, cầu thủ đỏ 1 (thấy lần cuối lúc 119.8s) không được điền nữa, vì sau lúc thay người thì không còn biết chắc ai trên sân. Nhiều nhất là cầu thủ 1 (43s điền giữa, phần lớn ở điểm mù gần camera) và cầu thủ 2 (30s).
+Sample video (`--no-subs-before 123`): 6971 rows added (~3.9 player-minutes). Before 2:03, **every frame has the full 6 + 6 bib-wearing players and 2 goalkeepers**. After 2:03, red player 1 (last seen at 119.8s) is no longer filled, because after a substitution it is no longer certain who is on the pitch. The most filled are player 1 (43s of in-between filling, mostly in the blind spot near the camera) and player 2 (30s).
 
-## 8. Đường đi mượt như người thật (`smooth.py`)
-Vị trí lấy từ đáy box, mà box rung vài pixel mỗi frame. Ở biên xa, 1px ~ 0.15m. Đo trên video mẫu, so với trung vị trượt:
+## 8. Trajectories as smooth as a real person's (`smooth.py`)
+Positions come from the bottom of the box, and the box jitters a few pixels every frame. On the far side, 1px ~ 0.15m. Measured on the sample video against a rolling median:
 
-| Vùng (m tính từ biên gần camera) | 0–15 | 15–20 | 20–25 | 25–30 |
+| Zone (m from the near sideline) | 0–15 | 15–20 | 20–25 | 25–30 |
 |---|---|---|---|---|
-| Rung (90th percentile) | 0.08–0.10m | 0.22m | 0.37m | 0.62m |
+| Jitter (90th percentile) | 0.08–0.10m | 0.22m | 0.37m | 0.62m |
 
-3.5% bước giữa hai frame liên tiếp ứng với > 10 m/s, 1% với > 21 m/s: không ai chạy nhanh vậy. Có cả bước nhảy hàng mét khi box lỡ ôm chân người bên cạnh.
+3.5% of steps between consecutive frames correspond to > 10 m/s, and 1% to > 21 m/s: nobody runs that fast. There are also jumps of several metres when a box accidentally includes a neighbour's legs.
 
-Mỗi cầu thủ được chạy qua bộ lọc Kalman vận tốc không đổi + làm mượt Rauch-Tung-Striebel (nhìn cả trước lẫn sau):
-- Nhiễu đo tăng theo khoảng cách tới camera: 0.06m + 0.00045 · y².
-- Gia tốc giới hạn ở mức σ 4 m/s²: người tăng tốc, giảm tốc, đổi hướng một cách liên tục.
-- Vị trí không thể tới được (Mahalanobis² > 16) bị bỏ qua. Nếu 10 lần đo liên tiếp cùng chỉ một chỗ mới, đó là cầu thủ thật sự ở đó: bộ lọc bắt đầu lại.
-- Frame không detect được (`filled`) lấy ước lượng đã làm mượt: đường cong thay cho đường thẳng.
+Each player is run through a constant-velocity Kalman filter + Rauch-Tung-Striebel smoother (looking both forward and backward):
+- Measurement noise grows with distance from the camera: 0.06m + 0.00045 · y².
+- Acceleration is bounded at σ 4 m/s²: people accelerate, decelerate and turn continuously.
+- Unreachable positions (Mahalanobis² > 16) are ignored. If 10 consecutive measurements all point to the same new place, the player really is there: the filter restarts.
+- Frames without a detection (`filled`) take the smoothed estimate: a curve instead of a straight line.
 
-Kết quả trên video mẫu: không còn bước nào > 10 m/s (nhanh nhất 8.7 m/s, ngang một pha nước rút). Ở vùng gần camera, đường mượt lệch điểm đo trung vị 0.06m (95%: 0.23m). Thử σ gia tốc từ 1.5 đến 6: đều không có bước > 10 m/s, 4 bám sát nhất mà vẫn mượt. CSV giữ vị trí gốc ở `x_m_raw` / `y_m_raw` và thêm `speed_mps` (tốc độ đã làm mượt). `--no-smooth` để tắt.
+Results on the sample video: no step > 10 m/s remains (fastest 8.7 m/s, on par with a sprint). In the zone near the camera, the smoothed path deviates from the median measured point by 0.06m (95%: 0.23m). Acceleration σ from 1.5 to 6 was tried: none had steps > 10 m/s, and 4 follows the measurements most closely while staying smooth. The CSV keeps the raw position in `x_m_raw` / `y_m_raw` and adds `speed_mps` (smoothed speed). Use `--no-smooth` to disable.
 
-## Đọc kết quả
-`clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). Cột `filled` (mục 7) phân biệt vị trí đo được với vị trí suy ra. `.meta.json` lưu `filled_rows`, `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
+## Reading the results
+`clean` prints the cuts, the number of IDs per team, the **maximum number of people at once** (6 bib-wearing players per team; the two goalkeepers are in the no-bib group; a sustained excess = wrong team assignment or duplicate boxes) and the number of links per tier. `team` column: 0/1 = team, -1 = no bib, -3 = unsure (could not be joined to any chain). The `filled` column (section 7) distinguishes measured positions from inferred ones. `.meta.json` stores `filled_rows`, `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (joins undone during review), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. The CSV has a `source_track` column (the original track before cutting).
 
-Video mẫu (2 phút, `--no-subs-before 123`): 182 track → **18 ID cho 15 người** (14 người đá từ đầu + 1 người vào thay lúc 2:03). Mỗi người đá từ đầu giữ **một ID suốt trận**: 12 chuỗi phủ 0–128.5s (cầu thủ 29 từ 6s), cầu thủ đỏ 13 tới 122.7s (rời sân lúc thay người), cầu thủ đỏ 1 tới 119.8s; hai thủ môn mỗi người một ID. Người vào thay là 449. **Không đội nào có lúc quá 6 người.**
+Sample video (2 minutes, `--no-subs-before 123`): 182 tracks → **18 IDs for 15 people** (14 starters + 1 substitute entering at 2:03). Every starter keeps **one ID for the whole match**: 12 chains cover 0–128.5s (player 29 from 6s), red player 13 until 122.7s (leaves at the substitution), red player 1 until 119.8s; the two goalkeepers have one ID each. The substitute is 449. **No team ever has more than 6 players.**
 
-Kiểm tra bằng mắt: mỗi ID một crop mỗi 3s (~600 crop), kèm ảnh rộng ở các lúc đáng ngờ. **Không có crop nào là người khác** với chủ ID. Các ca từng sai đều đúng: giây 10 (đỏ 1 từng thành "41 vàng"), 24s, 30s, 47s (đỏ 6 từng thành 1, một cầu thủ vàng nhận nhãn 6), 51s, 100s.
+Visual check: one crop per ID every 3s (~600 crops), plus wide shots at suspicious moments. **No crop shows anyone other than the ID's owner.** All previously wrong cases are now correct: 10s (red 1 used to become "yellow 41"), 24s, 30s, 47s (red 6 used to become 1, and a yellow player got label 6), 51s, 100s.
 
-Còn lại (không sai người, chỉ chưa đủ chắc để nối):
-- 3 đoạn "chưa chắc" (`?44` 9.7–11.9s, `?120` 27–29s, `?349` 97–101.5s, tổng ~7.5s) là box ôm hai người, vẽ màu xám.
-- Tính theo thời gian xuất hiện: ~99.5% (1560/1568 giây-người) nằm trong chuỗi đúng ID của người đó; phần còn lại là 3 đoạn "?" ở trên.
-- Đoạn mất detect hẳn (ví dụ 12.5–18s ở góc xa không có box nào) để trống.
+Remaining (not the wrong person, just not certain enough to stitch):
+- 3 "unsure" segments (`?44` 9.7–11.9s, `?120` 27–29s, `?349` 97–101.5s, ~7.5s in total) are boxes covering two people, drawn in grey.
+- By time on screen: ~99.5% (1560/1568 player-seconds) is in the chain with that person's correct ID; the rest is the 3 "?" segments above.
+- Stretches with no detection at all (for example 12.5–18s in the far corner with no boxes) are left empty.
 
-## Kiểm tra bằng mắt
-Số liệu không thay được việc xem ảnh: khi đổi ngưỡng, cắt crop hai bên mỗi link / mỗi lần cắt và xem. Mọi ngưỡng ở đây đã được chỉnh theo cách đó.
+## Visual inspection
+Numbers do not replace looking at images: when changing a threshold, crop both sides of each link / each cut and look. Every threshold here was tuned that way.
