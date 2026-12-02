@@ -17,14 +17,15 @@ uv run pitch-eye extract-frames <video> -o outputs/frames --every 1
 uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần đặt camera
 uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
+uv run pitch-eye track <video> --end 20 --video-out outputs/tracked.mp4   # detect + track -> outputs/tracks.csv (mét)
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)
 - `cli.py`: entry point `pitch-eye`
 - `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính
 - `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
-- `detection/`: detect cầu thủ, bóng, trọng tài
-- `tracking/`: gán ID theo thời gian
+- `detection/`: `Detections` (box, conf, class, track_id, foot point), `PlayerDetector` (YOLO, MPS), `points_in_mask`
+- `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập), `track_video` (detect → lọc theo mask sân → track → tọa độ mét), ghi CSV
 - `analytics/`: tính chỉ số, heatmap
 - `viz/`: vẽ kết quả lên video, dashboard
 
@@ -43,6 +44,13 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 
 ## Tài liệu
 - `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
+
+## Detect / tracking
+- Weights đặt ở `weights/` (gitignore), mặc định `weights/yolo26m.pt` (Ultralytics chính thức). Code không tự tải weights.
+- Ultralytics bị tắt auto-install/download (`YOLO_AUTOINSTALL=false`, `YOLO_OFFLINE=true`): thêm dependency qua `pyproject.toml` + `uv`.
+- `imgsz` 1920 là điểm cân bằng: 3840 chỉ thêm ~1 người mà chậm 4.5x. Tốc độ ~8.5 fps trên M4 Pro (MPS).
+- Lọc người ngoài sân bằng foot point trong `pitch_mask` (margin 1.5m) TRƯỚC khi track.
+- Vấn đề đã biết: ID bị tách khi cầu thủ đi vào vùng khung thành dưới chân camera hoặc chen nhau ở gần khung thành; có track rác ngắn (< 1s, conf thấp). Cần bước làm sạch / nối track theo tọa độ mét + màu áo.
 
 ## Quy tắc
 Chi tiết trong `.claude/rules/`:

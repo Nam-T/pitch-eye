@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import sys
+import time
 from pathlib import Path
 
 import cv2
@@ -182,6 +183,65 @@ def _add_pitch_args(parser: argparse.ArgumentParser, *, fallback: str) -> None:
     group.add_argument("--goal-width", type=float, default=None, help="Goal width (m)")
 
 
+def _cmd_track(args: argparse.Namespace) -> int:
+    from pitch_eye.detection.detector import PlayerDetector
+    from pitch_eye.tracking import TracksCsvWriter, track_video
+    from pitch_eye.viz.annotate import compose_frame
+
+    calib = load_calibration(args.calibration)
+    detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf)
+    info = probe(args.video)
+    end_s = args.end if args.end is not None else info.duration_s
+    total = max(1, round((end_s - args.start) * info.fps / args.stride))
+    print(
+        f"Tracking {args.video.name} [{args.start:.0f}s-{end_s:.0f}s], ~{total} frames, "
+        f"imgsz {args.imgsz}, device {detector.device}"
+    )
+
+    video_writer: cv2.VideoWriter | None = None
+    t0 = time.perf_counter()
+    n = 0
+    track_ids: set[int] = set()
+    try:
+        with TracksCsvWriter(args.out) as csv_writer:
+            for ft in track_video(
+                args.video, calib, detector, start_s=args.start, end_s=args.end, stride=args.stride
+            ):
+                csv_writer.write(ft)
+                track_ids.update(int(t) for t in ft.tracks.track_id)
+                if args.video_out is not None:
+                    frame = compose_frame(ft.frame.image, ft.tracks, calib.template, ft.pitch_xy)
+                    if video_writer is None:
+                        args.video_out.parent.mkdir(parents=True, exist_ok=True)
+                        h, w = frame.shape[:2]
+                        video_writer = cv2.VideoWriter(
+                            str(args.video_out),
+                            cv2.VideoWriter.fourcc(*"mp4v"),
+                            info.fps / args.stride,
+                            (w, h),
+                        )
+                        if not video_writer.isOpened():
+                            raise OSError(f"Cannot open video writer: {args.video_out}")
+                    video_writer.write(frame)
+                n += 1
+                if n % 30 == 0 or n == total:
+                    fps = n / (time.perf_counter() - t0)
+                    print(
+                        f"  {n}/{total} frames, {fps:.1f} fps, on pitch: {len(ft.tracks)} "
+                        f"(raw {ft.n_raw_detections}), track ids so far: {len(track_ids)}",
+                        flush=True,
+                    )
+    finally:
+        if video_writer is not None:
+            video_writer.release()
+
+    print(f"Done: {n} frames in {time.perf_counter() - t0:.0f}s, {len(track_ids)} track ids")
+    print(f"  tracks: {args.out}")
+    if args.video_out is not None:
+        print(f"  video:  {args.video_out}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitch-eye")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -219,6 +279,19 @@ def _build_parser() -> argparse.ArgumentParser:
     p_refit.add_argument("--at", type=float, default=None)
     _add_pitch_args(p_refit, fallback="the value stored in the calibration file")
     p_refit.set_defaults(func=_cmd_refit)
+
+    p_trk = sub.add_parser("track", help="Detect and track players, export pitch positions")
+    p_trk.add_argument("video", type=Path)
+    p_trk.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
+    p_trk.add_argument("--weights", type=Path, default=Path("weights/yolo26m.pt"))
+    p_trk.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks.csv"))
+    p_trk.add_argument("--video-out", type=Path, default=None, help="Annotated video (.mp4)")
+    p_trk.add_argument("--start", type=float, default=0.0, help="Start time (s)")
+    p_trk.add_argument("--end", type=float, default=None, help="End time (s)")
+    p_trk.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
+    p_trk.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
+    p_trk.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
+    p_trk.set_defaults(func=_cmd_track)
     return parser
 
 

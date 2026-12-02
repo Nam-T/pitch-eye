@@ -23,7 +23,11 @@ flowchart LR
 uv sync
 uv run pitch-eye info path/to/video.MP4
 uv run pitch-eye extract-frames path/to/video.MP4 -o outputs/frames --every 1
+uv run pitch-eye calibrate path/to/video.MP4 --at 10        # xem docs/calibration.md
+uv run pitch-eye track path/to/video.MP4 --video-out outputs/tracked.mp4
 ```
+
+Cần file weights YOLO đặt ở `weights/yolo26m.pt` (tải từ Ultralytics).
 
 ## Tài liệu
 - [Calibration: click mốc sân](docs/calibration.md)
