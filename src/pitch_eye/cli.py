@@ -255,6 +255,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
 
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
     from pitch_eye.tracking.appearance import sample_rows, track_appearance
+    from pitch_eye.tracking.duplicates import find_duplicates, fold_duplicates
     from pitch_eye.tracking.split import split_tracks
     from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
     from pitch_eye.tracking.table import TrackTable, summarize_tracks
@@ -275,6 +276,16 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         )
     summaries = summarize_tracks(table, pitch)
     teams, team_model = classify_teams(summaries)  # again, on tracks that are now pure
+    duplicates = find_duplicates(table, summaries, teams)
+    for dup in duplicates:
+        print(
+            f"  track {dup.track_id} is a second box on track {dup.host_track}'s player "
+            f"({dup.distance_m:.1f}m apart, together in {dup.shared_frames:.0%} of frames)"
+        )
+    if duplicates:
+        table = fold_duplicates(table, duplicates)
+        summaries = summarize_tracks(table, pitch)
+        teams = {tid: teams[tid] for tid in summaries}  # hosts keep their team
     appearance: dict[int, FloatArray] = {}
     if args.video is None:
         print("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
@@ -282,7 +293,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         print(f"Reading player appearance from {args.video} ...", flush=True)
         appearance = track_appearance(table, sample_rows(args.video, table))
         print(f"  appearance for {len(appearance)}/{len(summaries)} tracks")
-    cfg = StitchConfig()
+    cfg = StitchConfig(pitch=pitch)
     result = stitch_tracks(summaries, teams, cfg, appearance)
 
     ids = table["track_id"].astype(np.int64)
@@ -306,6 +317,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
             for i in (0, 1)
         ],
         "splits": [dataclasses.asdict(cut) for cut in splits],
+        "duplicates": [dataclasses.asdict(dup) for dup in duplicates],
         "junk_tracks": result.junk,
         "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
@@ -318,7 +330,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     print(
         f"{len(summaries)} track ids -> {len(players)} players "
         f"({len(result.junk)} junk, {len(result.sideline)} sideline removed, "
-        f"{len(splits)} ID switches cut, {len(result.links)} fragments joined)"
+        f"{len(splits)} ID switches cut, {len(duplicates)} duplicate boxes folded, "
+        f"{len(result.links)} fragments joined)"
     )
     for team, members in sorted(by_team.items()):
         label = "no bib" if team == NO_TEAM else f"team {team} ({team_model.names[team]} bib)"

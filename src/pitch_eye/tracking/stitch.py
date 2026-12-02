@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from pitch_eye.calibration.pitch import DEFAULT_PITCH, PitchTemplate
 from pitch_eye.detection.detections import FloatArray
 from pitch_eye.tracking.appearance import distance as appearance_distance
 from pitch_eye.tracking.table import TrackSummary
@@ -56,6 +57,14 @@ class StitchConfig:
     max_speed_mps: float = 8.0  # fast sprint; bounds how far a player can move in a gap
     slack_m: float = 3.0  # foot-point noise: box jitter, feet hidden by the goal net
     tiers: tuple[GapTier, ...] = DEFAULT_TIERS
+    # Nobody leaves the game in the middle of the pitch: substitutions and water breaks
+    # happen at a line. A player lost AND found this far inside every line, within this
+    # gap, is taken to be the same person whatever the appearance says (a player turning
+    # his back to the camera looked "different" on a real match); appearance then only
+    # ranks the candidates.
+    interior_margin_m: float = 2.0
+    interior_max_gap_s: float = 10.0
+    pitch: PitchTemplate = DEFAULT_PITCH
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +75,7 @@ class Link:
     distance_m: float
     appearance: float | None  # None: unknown for one side
     tier: str
+    interior: bool = False  # lost and found inside the pitch: appearance did not gate it
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,14 +158,26 @@ def _candidate(a: _Chain, b: _Chain, tier: GapTier, cfg: StitchConfig) -> tuple[
         return None
     app_a, app_b = a.appearance, b.appearance
     dist = None if app_a is None or app_b is None else appearance_distance(app_a, app_b)
-    if dist is None and tier.needs_appearance:
-        return None
-    if dist is not None and dist > tier.max_appearance:
-        return None
+    interior = (
+        gap <= cfg.interior_max_gap_s
+        and _inside(a.tail.last_xy, cfg)
+        and _inside(b.head.first_xy, cfg)
+    )
+    if not interior:
+        if dist is None and tier.needs_appearance:
+            return None
+        if dist is not None and dist > tier.max_appearance:
+            return None
     # Appearance dominates; position breaks ties (unknown appearance: neutral midpoint).
     cost = (dist if dist is not None else tier.max_appearance / 2) + 0.1 * moved / reach
-    link = Link(a.tail.track_id, b.head.track_id, gap, moved, dist, tier.name)
+    link = Link(a.tail.track_id, b.head.track_id, gap, moved, dist, tier.name, interior)
     return cost, link
+
+
+def _inside(xy: FloatArray, cfg: StitchConfig) -> bool:
+    m = cfg.interior_margin_m
+    x, y = float(xy[0]), float(xy[1])
+    return m <= x <= cfg.pitch.length_m - m and m <= y <= cfg.pitch.width_m - m
 
 
 def _join_tier(

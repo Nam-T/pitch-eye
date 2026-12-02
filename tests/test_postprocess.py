@@ -51,8 +51,8 @@ def _scenario() -> TrackTable:
         _track(5, 5, 10, (42, 11), (45, 10), YELLOW),  # near 4's end but other team: no join
         _track(6, 0, 10, (2, 15), (3, 14), None),  # goalkeeper without bib
         _track(7, 3, 3.3, (25, 25), (25, 25), RED, conf=0.4),  # junk flicker
-        _track(8, 0, 4, (20, 20), (22, 20), YELLOW),
-        _track(9, 14, 17, (22, 20), (24, 20), YELLOW),  # 10s after 8 ends: substitution?
+        _track(8, 0, 4, (20, 20), (22, 29.8), YELLOW),  # walks off at the far sideline
+        _track(9, 14, 17, (22, 29.8), (24, 20), YELLOW),  # 10s later, same spot: substitution?
     )
 
 
@@ -333,3 +333,67 @@ def test_split_ignores_touching_boxes() -> None:
     )  # every box overlaps every other: no frame may vote
     _, model = classify_teams(summarize_tracks(same_box))
     assert split_tracks(same_box, model)[1] == []
+
+
+# --- nobody disappears in the middle of the pitch; duplicate boxes on one player ---
+
+
+def test_lost_and_found_mid_pitch_joins_despite_appearance() -> None:
+    mid = _table(
+        _track(1, 0, 10, (15, 15), (20, 15), YELLOW),  # back to the camera after this
+        _track(2, 11.5, 20, (24, 15), (30, 15), YELLOW),
+        _track(3, 0, 20, (30, 25), (35, 25), RED),
+    )
+    looks = {1: _look(5), 2: _look(40), 3: _look(9)}  # "different" appearance
+    result = _stitch(mid, looks)
+    assert _pairs(result) == [(1, 2)]
+    assert result.links[0].interior
+
+    at_line = _table(  # same gap and looks, but at the sideline: could be a substitution
+        _track(1, 0, 10, (15, 5), (20, 0.5), YELLOW),
+        _track(2, 11.5, 20, (24, 0.5), (30, 5), YELLOW),
+        _track(3, 0, 20, (30, 25), (35, 25), RED),
+    )
+    assert _pairs(_stitch(at_line, looks)) == []
+
+
+def test_mid_pitch_rule_still_needs_running_speed() -> None:
+    far = _table(
+        _track(1, 0, 10, (10, 15), (12, 15), YELLOW),
+        _track(2, 11, 20, (40, 15), (42, 15), YELLOW),  # 28m in 1s
+        _track(3, 0, 20, (30, 25), (35, 25), RED),
+    )
+    assert _pairs(_stitch(far, {})) == []
+
+
+def _alternating(host_every: int, dup_offset: int) -> TrackTable:
+    """Host track 1 over 10s; track 2 (4-7s, 1m away) has rows on frames offset from 1's."""
+    host = _track(1, 0, 10, (10, 10), (20, 10), YELLOW)
+    keep = (np.round(host["time_s"] * FPS).astype(int) % host_every) == 0
+    host = {k: v[keep] for k, v in host.items()}
+    dup = _track(2, 4, 7, (14, 11), (17, 11), YELLOW)
+    on = (np.round(dup["time_s"] * FPS).astype(int) % host_every) == dup_offset
+    dup = {k: v[on] for k, v in dup.items()}
+    return _table(host, dup, _track(3, 0, 10, (30, 20), (31, 20), RED))
+
+
+def test_duplicate_box_is_folded_into_its_player() -> None:
+    from pitch_eye.tracking.duplicates import find_duplicates, fold_duplicates
+
+    table = _alternating(host_every=2, dup_offset=1)  # the two ids take turns
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    dups = find_duplicates(table, summaries, teams)
+    assert [(d.track_id, d.host_track) for d in dups] == [(2, 1)]
+    folded = fold_duplicates(table, dups)
+    assert set(folded["track_id"].astype(int)) == {1, 3}
+    assert len(folded) == len(table)  # no frame had both boxes
+
+
+def test_teammate_side_by_side_is_not_a_duplicate() -> None:
+    from pitch_eye.tracking.duplicates import find_duplicates
+
+    table = _alternating(host_every=1, dup_offset=0)  # both detected in the same frames
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    assert find_duplicates(table, summaries, teams) == []
