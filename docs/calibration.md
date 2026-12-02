@@ -106,7 +106,7 @@ uv run pitch-eye calibrate <video> --at 10
 
 `--at 10` nghĩa là lấy frame ở giây thứ 10. Nên chọn lúc ít người đứng che vạch.
 
-**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
+**Click được tự lưu.** Mỗi lần click, undo hay xoá, tool ghi ngay vào `outputs/<tên video>/calibration.clicks.json`. Nếu tool lỗi, hoặc bạn thoát giữa chừng, chỉ cần chạy lại đúng lệnh trên là các click cũ được nạp lại. Muốn bỏ hết click và làm lại từ đầu thì thêm `--fresh`. File tự lưu này bị xoá sau khi lưu thành công bằng `s`.
 
 ### Phím tắt trong cửa sổ
 
@@ -139,10 +139,10 @@ Sau khi lưu (`s`), tool tạo thêm các file:
 
 | File | Nội dung |
 |---|---|
-| `outputs/calibration.json` | Kết quả calibration cùng các click đã lưu |
-| `outputs/calibration_overlay.jpg` | Ảnh gốc vẽ đè đường sân và lưới |
-| `outputs/calibration_topdown.jpg` | Ảnh nhìn từ trên xuống: vạch phải thẳng, sân phải ra hình chữ nhật |
-| `outputs/calibration_mask.png` | Vùng sân (màu trắng), dùng để loại người ở các sân bên cạnh |
+| `outputs/<tên video>/calibration.json` | Kết quả calibration cùng các click đã lưu |
+| `outputs/<tên video>/calibration_overlay.jpg` | Ảnh gốc vẽ đè đường sân và lưới |
+| `outputs/<tên video>/calibration_topdown.jpg` | Ảnh nhìn từ trên xuống: vạch phải thẳng, sân phải ra hình chữ nhật |
+| `outputs/<tên video>/calibration_mask.png` | Vùng sân (màu trắng), dùng để loại người ở các sân bên cạnh |
 
 ## Sửa kích thước sân, fit lại không cần click lại
 
@@ -152,7 +152,7 @@ Thứ tự ưu tiên: **flag trên lệnh** → **giá trị trong file đã lư
 
 ```bash
 # Đo lại thấy khung thành 4m: fit lại từ click đã lưu, không mở cửa sổ
-uv run pitch-eye refit outputs/calibration.json --goal-width 4 --video <video>
+uv run pitch-eye refit --goal-width 4 --video <video>
 
 # Mở lại cửa sổ để click thêm hoặc sửa, giữ các click trong file đã lưu
 uv run pitch-eye calibrate <video> --at 10 --resume

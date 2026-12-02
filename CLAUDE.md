@@ -13,15 +13,18 @@ uv run pytest                             # test
 uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests                     # strict type check
 uv run pitch-eye info <video>             # xem metadata video
-uv run pitch-eye extract-frames <video> -o outputs/frames --every 1
+# Mỗi video một phiên outputs/<tên video>/ (src/pitch_eye/session.py): lệnh có video tự chọn phiên theo tên file,
+# lệnh khác dùng phiên gần nhất (outputs/.current) hoặc -s <tên>. Đường dẫn mặc định đều nằm trong phiên.
+uv run pitch-eye sessions                 # liệt kê phiên + bước đã chạy
+uv run pitch-eye extract-frames <video> --every 1
 uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần đặt camera
-uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
+uv run pitch-eye refit --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
-uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) -> outputs/detections.npz (box + màu thân áo)
-uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> outputs/tracks.csv (mét)
-uv run pitch-eye clean --video <video> [--no-subs-before 123]  # chưa thay người trước 2:03: mọi mảnh lẻ phải là người đang đá; phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> outputs/tracks_clean.csv (+ .meta.json)
+uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) -> detections.npz (box + màu thân áo); camera đúng chỗ cũ: --calibration outputs/<phiên cũ>/calibration.json
+uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> tracks.csv (mét)
+uv run pitch-eye clean [--no-subs-before 123]  # chưa thay người trước 2:03: mọi mảnh lẻ phải là người đang đá; phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> tracks_clean.csv (+ .meta.json); video lấy từ phiên
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
-uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đội hình -> outputs/analysis/ (report.html + ranking.pdf, chỉ lưu trên máy); tên cầu thủ từ outputs/names.json (KHÔNG commit)
+uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đội hình -> analysis/ (report.html + ranking.pdf, chỉ lưu trên máy); tên cầu thủ từ names.json trong phiên (KHÔNG commit)
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)

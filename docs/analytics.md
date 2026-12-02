@@ -1,14 +1,14 @@
 # Phân tích (analytics)
 
-`pitch-eye analyze` đọc `outputs/tracks_clean.csv` (sau `clean`) và ghi vào `outputs/analysis/`:
+`pitch-eye analyze` đọc `tracks_clean.csv` (sau `clean`) của phiên (`outputs/<tên video>/`) và ghi vào `analysis/` trong phiên:
 
 ```bash
-uv run pitch-eye analyze                     # mặc định: outputs/tracks_clean.csv -> outputs/analysis/
-open outputs/analysis/report.html            # báo cáo: bảng cầu thủ, heatmap, đội hình
-open outputs/analysis/ranking.pdf            # bảng xếp hạng in được
+uv run pitch-eye analyze                     # phiên gần nhất; -s <tên> để chọn phiên khác
+open outputs/<tên video>/analysis/report.html   # báo cáo: bảng cầu thủ, heatmap, đội hình
+open outputs/<tên video>/analysis/ranking.pdf   # bảng xếp hạng in được
 ```
 
-## Tên cầu thủ (`--names`, mặc định `outputs/names.json`)
+## Tên cầu thủ (`--names`, mặc định `names.json` trong phiên)
 ID sau `clean` là số. Người xem trận gán tên trong một file JSON, **không bao giờ commit** (tên người thật; `outputs/` đã gitignore):
 
 ```json

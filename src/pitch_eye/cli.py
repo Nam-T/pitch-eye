@@ -30,6 +30,12 @@ from pitch_eye.calibration import (
 )
 from pitch_eye.ingest import VideoOpenError, extract_frames, iter_frames, probe
 from pitch_eye.ingest.video import BGRImage
+from pitch_eye.session import (
+    SessionError,
+    current_session,
+    list_sessions,
+    resolve_session,
+)
 
 if TYPE_CHECKING:
     from pitch_eye.tracking.table import TrackTable
@@ -192,6 +198,12 @@ def _cmd_detect(args: argparse.Namespace) -> int:
     from pitch_eye.detection.detector import PlayerDetector
     from pitch_eye.tracking.pipeline import detect_video
 
+    if not args.calibration.is_file():
+        raise SessionError(
+            f"No calibration at {args.calibration}: run 'pitch-eye calibrate {args.video}', or "
+            "pass --calibration outputs/<other session>/calibration.json if the camera stood "
+            "exactly where it did for that video"
+        )
     calib = load_calibration(args.calibration)
     detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf)
     info = probe(args.video)
@@ -423,22 +435,31 @@ def _cmd_render(args: argparse.Namespace) -> int:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="pitch-eye")
     sub = parser.add_subparsers(dest="command", required=True)
+    with_session = argparse.ArgumentParser(add_help=False)
+    with_session.add_argument(
+        "-s",
+        "--session",
+        help="Outputs folder name under outputs/ (default: the video's name, else the one "
+        "used last; see 'pitch-eye sessions')",
+    )
 
     p_info = sub.add_parser("info", help="Show video metadata")
     p_info.add_argument("video", type=Path)
     p_info.set_defaults(func=_cmd_info)
 
-    p_ext = sub.add_parser("extract-frames", help="Save frames as images")
+    p_ext = sub.add_parser("extract-frames", help="Save frames as images", parents=[with_session])
     p_ext.add_argument("video", type=Path)
-    p_ext.add_argument("-o", "--out", type=Path, default=Path("outputs/frames"))
+    p_ext.add_argument("-o", "--out", type=Path)
     p_ext.add_argument("--every", type=float, default=1.0, help="Seconds between frames")
     p_ext.add_argument("--start", type=float, default=0.0, help="Start time (s)")
     p_ext.add_argument("--end", type=float, default=None, help="End time (s)")
     p_ext.set_defaults(func=_cmd_extract)
 
-    p_cal = sub.add_parser("calibrate", help="Click pitch landmarks to calibrate the camera")
+    p_cal = sub.add_parser(
+        "calibrate", help="Click pitch landmarks to calibrate the camera", parents=[with_session]
+    )
     p_cal.add_argument("video", type=Path)
-    p_cal.add_argument("-o", "--out", type=Path, default=Path("outputs/calibration.json"))
+    p_cal.add_argument("-o", "--out", type=Path)
     p_cal.add_argument("--at", type=float, default=0.0, help="Time (s) of the frame to use")
     _add_pitch_args(
         p_cal,
@@ -451,18 +472,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--display-width", type=int, default=1600)
     p_cal.set_defaults(func=_cmd_calibrate)
 
-    p_refit = sub.add_parser("refit", help="Re-fit a calibration file from its stored clicks")
-    p_refit.add_argument("calibration", type=Path)
+    p_refit = sub.add_parser(
+        "refit", help="Re-fit a calibration file from its stored clicks", parents=[with_session]
+    )
+    p_refit.add_argument("calibration", type=Path, nargs="?")
     p_refit.add_argument("--video", type=Path, default=None, help="Write preview images")
     p_refit.add_argument("--at", type=float, default=None)
     _add_pitch_args(p_refit, fallback="the value stored in the calibration file")
     p_refit.set_defaults(func=_cmd_refit)
 
-    p_det = sub.add_parser("detect", help="Run YOLO on the video, save on-pitch detections")
+    p_det = sub.add_parser(
+        "detect", help="Run YOLO on the video, save on-pitch detections", parents=[with_session]
+    )
     p_det.add_argument("video", type=Path)
-    p_det.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
+    p_det.add_argument("--calibration", type=Path)
     p_det.add_argument("--weights", type=Path, default=Path("weights/yolo26m.pt"))
-    p_det.add_argument("-o", "--out", type=Path, default=Path("outputs/detections.npz"))
+    p_det.add_argument("-o", "--out", type=Path)
     p_det.add_argument("--start", type=float, default=0.0, help="Start time (s)")
     p_det.add_argument("--end", type=float, default=None, help="End time (s)")
     p_det.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
@@ -470,18 +495,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_det.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
     p_det.set_defaults(func=_cmd_detect)
 
-    p_trk = sub.add_parser("track", help="Track saved detections (seconds), export pitch positions")
-    p_trk.add_argument("detections", type=Path, nargs="?", default=Path("outputs/detections.npz"))
-    p_trk.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
-    p_trk.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks.csv"))
+    p_trk = sub.add_parser(
+        "track",
+        help="Track saved detections (seconds), export pitch positions",
+        parents=[with_session],
+    )
+    p_trk.add_argument("detections", type=Path, nargs="?")
+    p_trk.add_argument("--calibration", type=Path)
+    p_trk.add_argument("-o", "--out", type=Path)
     p_trk.add_argument(
         "--no-teams", action="store_true", help="Plain ByteTrack (tracks may jump between teams)"
     )
     p_trk.set_defaults(func=_cmd_track)
 
-    p_cln = sub.add_parser("clean", help="Split teams by bib color, drop junk, join fragments")
-    p_cln.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks.csv"))
-    p_cln.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.csv"))
+    p_cln = sub.add_parser(
+        "clean", help="Split teams by bib color, drop junk, join fragments", parents=[with_session]
+    )
+    p_cln.add_argument("tracks", type=Path, nargs="?")
+    p_cln.add_argument("-o", "--out", type=Path)
     p_cln.add_argument(
         "--video",
         type=Path,
@@ -490,7 +521,6 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cln.add_argument(
         "--calibration",
         type=Path,
-        default=Path("outputs/calibration.json"),
         help="Pitch size for the sideline check",
     )
     p_cln.add_argument(
@@ -512,33 +542,104 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_cln.set_defaults(func=_cmd_clean)
 
-    p_rnd = sub.add_parser("render", help="Draw cleaned tracks (team colors) onto the video")
-    p_rnd.add_argument("video", type=Path)
-    p_rnd.add_argument("--tracks", type=Path, default=Path("outputs/tracks_clean.csv"))
-    p_rnd.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
-    p_rnd.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.mp4"))
+    p_rnd = sub.add_parser(
+        "render",
+        help="Draw cleaned tracks (team colors) onto the video",
+        parents=[with_session],
+    )
+    p_rnd.add_argument("video", type=Path, nargs="?", help="Default: the session's video")
+    p_rnd.add_argument("--tracks", type=Path)
+    p_rnd.add_argument("--calibration", type=Path)
+    p_rnd.add_argument("-o", "--out", type=Path)
     p_rnd.set_defaults(func=_cmd_render)
 
     p_ana = sub.add_parser(
-        "analyze", help="Distance, speed, heatmaps and team shape from cleaned tracks"
+        "analyze",
+        help="Distance, speed, heatmaps and team shape from cleaned tracks",
+        parents=[with_session],
     )
-    p_ana.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks_clean.csv"))
-    p_ana.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
-    p_ana.add_argument("-o", "--out", type=Path, default=Path("outputs/analysis"))
+    p_ana.add_argument("tracks", type=Path, nargs="?")
+    p_ana.add_argument("--calibration", type=Path)
+    p_ana.add_argument("-o", "--out", type=Path)
     p_ana.add_argument(
         "--names",
         type=Path,
-        default=Path("outputs/names.json"),
         help='Player / team names: {"teams": {"0": "Đỏ"}, "players": {"3": "..."}} '
         "(real names: keep it out of git)",
     )
     p_ana.set_defaults(func=_cmd_analyze)
+
+    p_ses = sub.add_parser("sessions", help="List the videos' output folders and their steps")
+    p_ses.set_defaults(func=_cmd_sessions)
     return parser
+
+
+_SESSION_PATHS: dict[str, dict[str, str]] = {
+    # command -> {argument: Session attribute} filled when the argument is not given
+    "extract-frames": {"out": "frames"},
+    "calibrate": {"out": "calibration"},
+    "refit": {"calibration": "calibration"},
+    "detect": {"calibration": "calibration", "out": "detections"},
+    "track": {"detections": "detections", "calibration": "calibration", "out": "tracks"},
+    "clean": {
+        "tracks": "tracks",
+        "out": "tracks_clean",
+        "calibration": "calibration",
+        "video": "video",
+    },
+    "render": {
+        "video": "video",
+        "tracks": "tracks_clean",
+        "calibration": "calibration",
+        "out": "video_out",
+    },
+    "analyze": {
+        "tracks": "tracks_clean",
+        "calibration": "calibration",
+        "out": "analysis",
+        "names": "names",
+    },
+}
+
+
+def _apply_session(args: argparse.Namespace) -> None:
+    """Fill the paths not given on the command line from the session's folder."""
+    defaults = _SESSION_PATHS.get(args.command)
+    if defaults is None:
+        return
+    missing = [arg for arg in defaults if getattr(args, arg, None) is None]
+    optional = {"video"} if args.command == "clean" else set()
+    if not set(missing) - optional and args.session is None:
+        return  # every path given: no session needed
+    video = getattr(args, "video", None)
+    session = resolve_session(args.session, video)
+    print(f"Session: {session.name} ({session.root})")
+    if video is not None and args.command in ("calibrate", "detect"):
+        session.remember_video(video)
+    for arg, attr in defaults.items():
+        if getattr(args, arg, None) is None:
+            setattr(args, arg, getattr(session, attr))
+    if args.command == "render" and args.video is None:
+        raise SessionError(f"No video recorded for session {session.name}: pass the video path")
+
+
+def _cmd_sessions(args: argparse.Namespace) -> int:
+    sessions = list_sessions()
+    if not sessions:
+        print("No sessions yet: start with 'pitch-eye calibrate <video>'")
+        return 0
+    current = current_session()
+    for s in sessions:
+        mark = "*" if s.name == current else " "
+        video = s.video.name if s.video is not None else "-"
+        print(f"{mark} {s.name:20} video {video:20} done: {', '.join(s.steps_done()) or '-'}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        _apply_session(args)
         code: int = args.func(args)
     except (VideoOpenError, CalibrationError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
