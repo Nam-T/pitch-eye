@@ -14,6 +14,7 @@ from pitch_eye.calibration import Calibration, pitch_mask
 from pitch_eye.detection.detections import Detections, FloatArray, points_in_mask
 from pitch_eye.ingest import Frame, iter_frames, probe
 from pitch_eye.ingest.video import BGRImage
+from pitch_eye.tracking.colors import TORSO_FEATURES, torso_colors
 from pitch_eye.tracking.tracker import PlayerTracker, TrackerConfig
 
 
@@ -26,6 +27,7 @@ class FrameTracks:
     frame: Frame
     tracks: Detections
     pitch_xy: FloatArray  # (N, 2) meters, NaN where the foot point cannot be mapped
+    torso: FloatArray  # (N, 3) torso color features, see tracking.colors
     n_raw_detections: int
 
 
@@ -60,7 +62,13 @@ def track_video(
         on_pitch = raw[points_in_mask(raw.foot_points, mask)]
         tracks = tracker.update(on_pitch)
         pitch_xy = model.image_to_pitch(tracks.foot_points) if len(tracks) else np.empty((0, 2))
-        yield FrameTracks(frame=frame, tracks=tracks, pitch_xy=pitch_xy, n_raw_detections=len(raw))
+        yield FrameTracks(
+            frame=frame,
+            tracks=tracks,
+            pitch_xy=pitch_xy,
+            torso=torso_colors(frame.image, tracks.xyxy),
+            n_raw_detections=len(raw),
+        )
 
 
 CSV_COLUMNS = (
@@ -77,6 +85,7 @@ CSV_COLUMNS = (
     "foot_y_px",
     "x_m",
     "y_m",
+    *TORSO_FEATURES,
 )
 
 
@@ -106,6 +115,7 @@ class TracksCsvWriter:
                     f"{feet[i, 1]:.1f}",
                     "" if np.isnan(x_m) else f"{x_m:.2f}",
                     "" if np.isnan(y_m) else f"{y_m:.2f}",
+                    *("" if np.isnan(v) else f"{v:.2f}" for v in ft.torso[i]),
                 ]
             )
 

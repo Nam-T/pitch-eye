@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import sys
 import time
 from pathlib import Path
@@ -186,7 +187,7 @@ def _add_pitch_args(parser: argparse.ArgumentParser, *, fallback: str) -> None:
 def _cmd_track(args: argparse.Namespace) -> int:
     from pitch_eye.detection.detector import PlayerDetector
     from pitch_eye.tracking import TracksCsvWriter, track_video
-    from pitch_eye.viz.annotate import compose_frame
+    from pitch_eye.viz.annotate import compose_frame, marks_from_tracks
 
     calib = load_calibration(args.calibration)
     detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf)
@@ -210,7 +211,9 @@ def _cmd_track(args: argparse.Namespace) -> int:
                 csv_writer.write(ft)
                 track_ids.update(int(t) for t in ft.tracks.track_id)
                 if args.video_out is not None:
-                    frame = compose_frame(ft.frame.image, ft.tracks, calib.template, ft.pitch_xy)
+                    frame = compose_frame(
+                        ft.frame.image, calib.template, marks_from_tracks(ft.tracks, ft.pitch_xy)
+                    )
                     if video_writer is None:
                         args.video_out.parent.mkdir(parents=True, exist_ok=True)
                         h, w = frame.shape[:2]
@@ -239,6 +242,82 @@ def _cmd_track(args: argparse.Namespace) -> int:
     print(f"  tracks: {args.out}")
     if args.video_out is not None:
         print(f"  video:  {args.video_out}")
+    return 0
+
+
+def _cmd_clean(args: argparse.Namespace) -> int:
+    import numpy as np
+
+    from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
+    from pitch_eye.tracking.table import TrackTable, summarize_tracks
+    from pitch_eye.tracking.teams import NO_TEAM, classify_teams
+
+    table = TrackTable.read_csv(args.tracks)
+    summaries = summarize_tracks(table)
+    teams, team_model = classify_teams(summaries)
+    cfg = StitchConfig(max_gap_s=args.max_gap)
+    result = stitch_tracks(summaries, teams, cfg)
+
+    ids = table["track_id"].astype(np.int64)
+    keep = np.isin(ids, list(result.player_track))
+    clean = table.filter(keep)
+    clean_ids = clean["track_id"].astype(np.int64)
+    clean = clean.with_columns(
+        team=np.array([teams[int(t)] for t in clean_ids], dtype=np.float64),
+        player_track=np.array([result.player_track[int(t)] for t in clean_ids], dtype=np.float64),
+    )
+    clean.write_csv(args.out)
+
+    meta = {
+        "teams": [
+            {"team": i, "color": team_model.names[i], "bgr": list(team_model.colors_bgr[i])}
+            for i in (0, 1)
+        ],
+        "junk_tracks": result.junk,
+        "links": [dataclasses.asdict(link) for link in result.links],
+        "stitch_config": dataclasses.asdict(cfg),
+    }
+    meta_path = args.out.with_suffix(".meta.json")
+    meta_path.write_text(json.dumps(meta, indent=2))
+
+    players = sorted(set(result.player_track.values()))
+    by_team: dict[int, list[int]] = {}
+    for p in players:
+        by_team.setdefault(teams[p], []).append(p)
+    print(
+        f"{len(summaries)} track ids -> {len(players)} players "
+        f"({len(result.junk)} junk removed, {len(result.links)} fragments joined)"
+    )
+    for team, members in sorted(by_team.items()):
+        label = "no bib" if team == NO_TEAM else f"team {team} ({team_model.names[team]} bib)"
+        print(f"  {label}: {len(members)} -> ids {members}")
+    for link in result.links:
+        print(
+            f"  joined {link.from_track} -> {link.to_track}: "
+            f"gap {link.gap_s:.1f}s, {link.distance_m:.1f}m"
+        )
+    print(f"Saved {args.out} and {meta_path}")
+    return 0
+
+
+def _cmd_render(args: argparse.Namespace) -> int:
+    from pitch_eye.tracking.table import TrackTable
+    from pitch_eye.viz.render import render_video, team_marks_factory
+
+    calib = load_calibration(args.calibration)
+    table = TrackTable.read_csv(args.tracks)
+    meta_path = args.tracks.with_suffix(".meta.json")
+    try:
+        meta = json.loads(meta_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read {meta_path} (run 'pitch-eye clean' first): {exc}") from exc
+    team_colors = {
+        int(t["team"]): (int(t["bgr"][0]), int(t["bgr"][1]), int(t["bgr"][2]))
+        for t in meta["teams"]
+    }
+    t0 = time.perf_counter()
+    n = render_video(args.video, table, calib.template, args.out, team_marks_factory(team_colors))
+    print(f"Rendered {n} frames in {time.perf_counter() - t0:.0f}s -> {args.out}")
     return 0
 
 
@@ -292,6 +371,24 @@ def _build_parser() -> argparse.ArgumentParser:
     p_trk.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
     p_trk.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
     p_trk.set_defaults(func=_cmd_track)
+
+    p_cln = sub.add_parser("clean", help="Split teams by bib color, drop junk, join fragments")
+    p_cln.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks.csv"))
+    p_cln.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.csv"))
+    p_cln.add_argument(
+        "--max-gap",
+        type=float,
+        default=3.0,
+        help="Max seconds between fragments to join (keep below a substitution)",
+    )
+    p_cln.set_defaults(func=_cmd_clean)
+
+    p_rnd = sub.add_parser("render", help="Draw cleaned tracks (team colors) onto the video")
+    p_rnd.add_argument("video", type=Path)
+    p_rnd.add_argument("--tracks", type=Path, default=Path("outputs/tracks_clean.csv"))
+    p_rnd.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
+    p_rnd.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.mp4"))
+    p_rnd.set_defaults(func=_cmd_render)
     return parser
 
 

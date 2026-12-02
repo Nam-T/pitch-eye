@@ -1,6 +1,8 @@
-"""Draw tracks on frames and a top-down pitch radar (minimap)."""
+"""Draw tracked objects on frames and a top-down pitch radar (minimap)."""
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -9,11 +11,28 @@ from pitch_eye.calibration import PitchTemplate
 from pitch_eye.detection.detections import Detections, FloatArray
 from pitch_eye.ingest.video import BGRImage
 
+Color = tuple[int, int, int]
+
 _PITCH_GREEN = (40, 110, 40)
 _LINE_WHITE = (235, 235, 235)
 
 
-def track_color(track_id: int) -> tuple[int, int, int]:
+@dataclass(frozen=True, slots=True)
+class Marks:
+    """What to draw for one frame: boxes (image px), pitch positions (m), labels, colors."""
+
+    xyxy: FloatArray  # (N, 4)
+    pitch_xy: FloatArray  # (N, 2), NaN = not on the radar
+    labels: list[str]
+    colors: list[Color]
+
+    def __post_init__(self) -> None:
+        n = len(self.xyxy)
+        if not (len(self.pitch_xy) == len(self.labels) == len(self.colors) == n):
+            raise ValueError("Marks fields must all have the same length")
+
+
+def track_color(track_id: int) -> Color:
     """Stable, distinct-ish BGR color per track id (golden-ratio hue spacing)."""
     hue = int((track_id * 0.618033988749895 % 1.0) * 179)
     hsv = np.array([[[hue, 200, 255]]], dtype=np.uint8)
@@ -21,27 +40,23 @@ def track_color(track_id: int) -> tuple[int, int, int]:
     return int(b), int(g), int(r)
 
 
-def draw_tracks(image: BGRImage, tracks: Detections) -> BGRImage:
+def marks_from_tracks(tracks: Detections, pitch_xy: FloatArray) -> Marks:
+    """Raw tracker output: label and color by track id."""
+    ids = [int(t) for t in tracks.track_id]
+    return Marks(tracks.xyxy, pitch_xy, [str(t) for t in ids], [track_color(t) for t in ids])
+
+
+def draw_boxes(image: BGRImage, marks: Marks) -> BGRImage:
     out = image.copy()
     thickness = max(2, image.shape[1] // 1000)
     font_scale = image.shape[1] / 2400
-    for (x1, y1, x2, y2), tid in zip(tracks.xyxy, tracks.track_id, strict=True):
-        color = track_color(int(tid))
+    for (x1, y1, x2, y2), label, color in zip(marks.xyxy, marks.labels, marks.colors, strict=True):
         cv2.rectangle(out, (round(x1), round(y1)), (round(x2), round(y2)), color, thickness)
-        cx = round((x1 + x2) / 2)
-        cv2.ellipse(
-            out,
-            (cx, round(y2)),
-            (round((x2 - x1) * 0.6), round((x2 - x1) * 0.2)),
-            0,
-            0,
-            360,
-            color,
-            thickness,
-        )
+        axes = (round((x2 - x1) * 0.6), round((x2 - x1) * 0.2))
+        cv2.ellipse(out, (round((x1 + x2) / 2), round(y2)), axes, 0, 0, 360, color, thickness)
         cv2.putText(
             out,
-            str(int(tid)),
+            label,
             (round(x1), round(y1) - 6),
             cv2.FONT_HERSHEY_SIMPLEX,
             font_scale,
@@ -54,13 +69,12 @@ def draw_tracks(image: BGRImage, tracks: Detections) -> BGRImage:
 
 def draw_radar(
     template: PitchTemplate,
-    pitch_xy: FloatArray,
-    track_ids: FloatArray | np.ndarray,
+    marks: Marks,
     *,
     px_per_m: float = 10.0,
     margin_m: float = 2.0,
 ) -> BGRImage:
-    """Top-down pitch with one dot per track (far sideline at the top, like the camera)."""
+    """Top-down pitch with one dot per object (far sideline at the top, like the camera)."""
     w = round((template.length_m + 2 * margin_m) * px_per_m)
     h = round((template.width_m + 2 * margin_m) * px_per_m)
     radar = np.full((h, w, 3), _PITCH_GREEN, dtype=np.uint8)
@@ -70,14 +84,14 @@ def draw_radar(
 
     for p, q in template.lines().values():
         cv2.line(radar, to_px(*p), to_px(*q), _LINE_WHITE, 1, cv2.LINE_AA)
-    for (x, y), tid in zip(pitch_xy, track_ids, strict=True):
+    for (x, y), label, color in zip(marks.pitch_xy, marks.labels, marks.colors, strict=True):
         if np.isnan(x) or np.isnan(y):
             continue
         center = to_px(float(x), float(y))
-        cv2.circle(radar, center, max(3, round(px_per_m * 0.5)), track_color(int(tid)), -1)
+        cv2.circle(radar, center, max(3, round(px_per_m * 0.5)), color, -1)
         cv2.putText(
             radar,
-            str(int(tid)),
+            label,
             (center[0] + 5, center[1] - 5),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.35,
@@ -90,9 +104,8 @@ def draw_radar(
 
 def compose_frame(
     image: BGRImage,
-    tracks: Detections,
     template: PitchTemplate,
-    pitch_xy: FloatArray,
+    marks: Marks,
     *,
     out_width: int = 1920,
 ) -> BGRImage:
@@ -100,15 +113,10 @@ def compose_frame(
 
     Top-left is sky in this camera setup; the top-right shows the far right goal area.
     """
-    annotated = draw_tracks(image, tracks)
-    scale = out_width / image.shape[1]
-    small = np.asarray(
-        cv2.resize(
-            annotated, (out_width, round(image.shape[0] * scale)), interpolation=cv2.INTER_AREA
-        ),
-        dtype=np.uint8,
-    )
-    radar = draw_radar(template, pitch_xy, tracks.track_id, px_per_m=out_width / 200)
+    annotated = draw_boxes(image, marks)
+    size = (out_width, round(image.shape[0] * out_width / image.shape[1]))
+    small = np.asarray(cv2.resize(annotated, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
+    radar = draw_radar(template, marks, px_per_m=out_width / 200)
     rh, rw = radar.shape[:2]
     small[8 : 8 + rh, 8 : 8 + rw] = radar
     return small

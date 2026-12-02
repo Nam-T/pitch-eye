@@ -18,6 +18,8 @@ uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần
 uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
 uv run pitch-eye track <video> --end 20 --video-out outputs/tracked.mp4   # detect + track -> outputs/tracks.csv (mét)
+uv run pitch-eye clean            # phân đội theo màu bib, bỏ track rác, nối đoạn ngắn -> outputs/tracks_clean.csv (+ .meta.json)
+uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)
@@ -25,7 +27,9 @@ uv run pitch-eye track <video> --end 20 --video-out outputs/tracked.mp4   # dete
 - `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính
 - `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
 - `detection/`: `Detections` (box, conf, class, track_id, foot point), `PlayerDetector` (YOLO, MPS), `points_in_mask`
-- `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập), `track_video` (detect → lọc theo mask sân → track → tọa độ mét), ghi CSV
+- `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập), `track_video` (detect → lọc theo mask sân → track → tọa độ mét + màu thân áo), ghi CSV
+  - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `stitch.py` bỏ track rác + nối đoạn
+- `viz/`: `Marks` + `compose_frame` (box, nhãn, minimap góc trên trái), `render.py` vẽ lại video từ bảng track
 - `analytics/`: tính chỉ số, heatmap
 - `viz/`: vẽ kết quả lên video, dashboard
 
@@ -50,7 +54,8 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Ultralytics bị tắt auto-install/download (`YOLO_AUTOINSTALL=false`, `YOLO_OFFLINE=true`): thêm dependency qua `pyproject.toml` + `uv`.
 - `imgsz` 1920 là điểm cân bằng: 3840 chỉ thêm ~1 người mà chậm 4.5x. Tốc độ ~8.5 fps trên M4 Pro (MPS).
 - Lọc người ngoài sân bằng foot point trong `pitch_mask` (margin 1.5m) TRƯỚC khi track.
-- Vấn đề đã biết: ID bị tách khi cầu thủ đi vào vùng khung thành dưới chân camera hoặc chen nhau ở gần khung thành; có track rác ngắn (< 1s, conf thấp). Cần bước làm sạch / nối track theo tọa độ mét + màu áo.
+- ID bị tách khi cầu thủ đi vào vùng khung thành dưới chân camera hoặc chen nhau gần khung thành. `clean` chỉ tự nối khi mất hình <= 3s, cùng đội, khoảng cách trong tầm chạy (8 m/s): cố ý bảo thủ vì đội có THAY NGƯỜI giữa trận và bib KHÔNG có số (người vào có thể mặc lại bib của người ra). Đoạn mất hình dài hơn để bước gán tên thủ công xử lý.
+- Thủ môn không mặc bib → `team = -1`.
 
 ## Quy tắc
 Chi tiết trong `.claude/rules/`:

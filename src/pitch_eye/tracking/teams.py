@@ -1,0 +1,94 @@
+"""Split tracks into two teams by bib color (unsupervised: works for any 2 bib colors)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+from scipy.cluster.vq import kmeans2
+
+from pitch_eye.detection.detections import FloatArray
+from pitch_eye.tracking.table import TrackSummary
+
+NO_TEAM = -1  # no bib (goalkeepers, referee, ...) or too little color evidence
+
+
+@dataclass(frozen=True, slots=True)
+class TeamModel:
+    centers_ab: FloatArray  # (2, 2) Lab (a, b) per team, ordered by hue
+    names: tuple[str, str]
+    colors_bgr: tuple[tuple[int, int, int], tuple[int, int, int]]
+
+    def assign(self, ab: FloatArray) -> int:
+        if np.isnan(ab).any():
+            return NO_TEAM
+        return int(np.argmin(np.linalg.norm(self.centers_ab - ab, axis=1)))
+
+
+def _lab_ab_to_bgr(ab: FloatArray) -> tuple[int, int, int]:
+    """Vivid display color with the hue of the bib (full saturation and brightness)."""
+    lab = np.array([[[170, ab[0] + 128, ab[1] + 128]]]).clip(0, 255).astype(np.uint8)
+    hsv = cv2.cvtColor(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR), cv2.COLOR_BGR2HSV)
+    hsv[0, 0, 1:] = 255
+    b, g, r = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
+    return int(b), int(g), int(r)
+
+
+def _color_name(bgr: tuple[int, int, int]) -> str:
+    hsv = cv2.cvtColor(np.array([[bgr]], dtype=np.uint8), cv2.COLOR_BGR2HSV)[0, 0]
+    hue, sat = int(hsv[0]), int(hsv[1])  # OpenCV hue: 0-179
+    if sat < 40:
+        return "gray"
+    for limit, name in (
+        (8, "red"),
+        (20, "orange"),
+        (35, "yellow"),
+        (85, "green"),
+        (100, "cyan"),
+        (130, "blue"),
+        (160, "purple"),
+    ):
+        if hue < limit:
+            return name
+    return "red"
+
+
+def classify_teams(
+    summaries: dict[int, TrackSummary],
+    *,
+    min_colored_fraction: float = 0.5,
+    min_fit_duration_s: float = 1.0,
+    seed: int = 0,
+) -> tuple[dict[int, int], TeamModel]:
+    """Return track_id -> team (0, 1 or NO_TEAM) and the fitted team colors.
+
+    Team colors are learned with k-means (k=2) on the median torso color of tracks that
+    clearly wear a bib and last long enough; every bib-wearing track is then assigned to
+    the nearest team color.
+    """
+    wearing_bib = {
+        tid: s
+        for tid, s in summaries.items()
+        if s.colored_fraction >= min_colored_fraction and not np.isnan(s.torso_ab).any()
+    }
+    fit = np.array([s.torso_ab for s in wearing_bib.values() if s.duration_s >= min_fit_duration_s])
+    if len(fit) < 2:
+        raise ValueError(
+            f"Need at least 2 bib-wearing tracks of >= {min_fit_duration_s}s to find teams, "
+            f"got {len(fit)}"
+        )
+    centers, _ = kmeans2(fit, 2, minit="++", seed=seed)
+    order = np.argsort(np.arctan2(centers[:, 1], centers[:, 0]))  # stable order by hue
+    centers = centers[order]
+    colors = (_lab_ab_to_bgr(centers[0]), _lab_ab_to_bgr(centers[1]))
+    model = TeamModel(
+        centers_ab=centers,
+        names=(_color_name(colors[0]), _color_name(colors[1])),
+        colors_bgr=colors,
+    )
+    teams = {
+        tid: model.assign(s.torso_ab) if tid in wearing_bib else NO_TEAM
+        for tid, s in summaries.items()
+    }
+    return teams, model

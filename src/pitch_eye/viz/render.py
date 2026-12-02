@@ -1,0 +1,83 @@
+"""Render an annotated video from a (cleaned) track table, without re-running detection."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from pitch_eye.calibration import PitchTemplate
+from pitch_eye.ingest import iter_frames, probe
+from pitch_eye.tracking.table import TrackTable
+from pitch_eye.viz.annotate import Color, Marks, compose_frame
+
+NO_TEAM_COLOR: Color = (255, 255, 255)
+
+
+def team_marks_factory(
+    team_colors: dict[int, Color],
+) -> Callable[[TrackTable], Marks]:
+    """Marks colored by team, labeled by stitched player id ('-' prefix: no bib)."""
+
+    def make(rows: TrackTable) -> Marks:
+        teams = rows["team"].astype(np.int64)
+        players = rows["player_track"].astype(np.int64)
+        return Marks(
+            xyxy=np.column_stack([rows["x1"], rows["y1"], rows["x2"], rows["y2"]]),
+            pitch_xy=np.column_stack([rows["x_m"], rows["y_m"]]),
+            labels=[f"{p}" if t >= 0 else f"-{p}" for t, p in zip(teams, players, strict=True)],
+            colors=[team_colors.get(int(t), NO_TEAM_COLOR) for t in teams],
+        )
+
+    return make
+
+
+def render_video(
+    video: Path,
+    table: TrackTable,
+    template: PitchTemplate,
+    out_path: Path,
+    make_marks: Callable[[TrackTable], Marks],
+    *,
+    out_width: int = 1920,
+) -> int:
+    """Draw every frame that has rows in `table`; returns the number of frames written."""
+    frames = table["frame"].astype(np.int64)
+    if len(frames) == 0:
+        raise ValueError("Track table is empty: nothing to render")
+    order = np.argsort(frames, kind="stable")
+    unique, starts = np.unique(frames[order], return_index=True)
+    rows_by_frame = dict(zip(unique.tolist(), np.split(order, starts[1:]), strict=True))
+
+    info = probe(video)
+    first, last = int(unique[0]), int(unique[-1])
+    stride = int(np.min(np.diff(unique))) if len(unique) > 1 else 1
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    writer: cv2.VideoWriter | None = None
+    written = 0
+    try:
+        for frame in iter_frames(
+            video, stride=stride, start_s=first / info.fps, end_s=(last + 1) / info.fps
+        ):
+            idx = rows_by_frame.get(frame.index)
+            selected = np.zeros(len(table), dtype=bool)
+            if idx is not None:
+                selected[idx] = True
+            img = compose_frame(
+                frame.image, template, make_marks(table.filter(selected)), out_width=out_width
+            )
+            if writer is None:
+                h, w = img.shape[:2]
+                writer = cv2.VideoWriter(
+                    str(out_path), cv2.VideoWriter.fourcc(*"mp4v"), info.fps / stride, (w, h)
+                )
+                if not writer.isOpened():
+                    raise OSError(f"Cannot open video writer: {out_path}")
+            writer.write(img)
+            written += 1
+    finally:
+        if writer is not None:
+            writer.release()
+    return written

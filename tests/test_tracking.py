@@ -6,7 +6,7 @@ import pytest
 from pitch_eye.calibration import PitchTemplate
 from pitch_eye.detection import PERSON_CLASS, Detections, points_in_mask
 from pitch_eye.tracking import PlayerTracker
-from pitch_eye.viz.annotate import compose_frame, draw_radar, track_color
+from pitch_eye.viz.annotate import Marks, compose_frame, draw_radar, marks_from_tracks, track_color
 
 
 def _dets(boxes: list[list[float]], conf: float = 0.9) -> Detections:
@@ -62,13 +62,19 @@ def test_tracker_rejects_bad_fps() -> None:
 
 def test_viz_shapes() -> None:
     tpl = PitchTemplate(50, 30, 3.6)
-    radar = draw_radar(tpl, np.array([[10.0, 5.0], [np.nan, 1.0]]), np.array([1, 2]), px_per_m=10)
+    marks = Marks(
+        np.zeros((2, 4)),
+        np.array([[10.0, 5.0], [np.nan, 1.0]]),
+        ["1", "2"],
+        [(0, 0, 255), (255, 0, 0)],
+    )
+    radar = draw_radar(tpl, marks, px_per_m=10)
     assert radar.shape == (340, 540, 3)
     image = np.zeros((2160, 3840, 3), dtype=np.uint8)
     dets = Detections.create(
         np.array([[100.0, 100, 200, 300]]), np.array([0.9]), np.array([0]), np.array([7])
     )
-    out = compose_frame(image, dets, tpl, np.array([[25.0, 15.0]]))
+    out = compose_frame(image, tpl, marks_from_tracks(dets, np.array([[25.0, 15.0]])))
     assert out.shape == (1080, 1920, 3)
     assert track_color(7) == track_color(7) and track_color(7) != track_color(8)
 
@@ -78,3 +84,8 @@ def test_detector_requires_existing_weights(tmp_path: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         PlayerDetector(tmp_path / "missing.pt")
+
+
+def test_marks_validates_lengths() -> None:
+    with pytest.raises(ValueError):
+        Marks(np.zeros((2, 4)), np.zeros((2, 2)), ["a"], [(0, 0, 0), (0, 0, 0)])
