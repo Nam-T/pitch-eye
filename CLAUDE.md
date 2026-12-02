@@ -18,7 +18,7 @@ uv run pitch-eye calibrate <video> --at 10   # click mốc sân, 1 lần / lần
 uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 # kích thước sân: --length/--width/--goal-width; không truyền thì lấy từ file đã lưu, rồi đến DEFAULT_PITCH
 uv run pitch-eye track <video> --end 20 --video-out outputs/tracked.mp4   # detect + track -> outputs/tracks.csv (mét)
-uv run pitch-eye clean            # phân đội theo màu bib, bỏ track rác, nối đoạn ngắn -> outputs/tracks_clean.csv (+ .meta.json)
+uv run pitch-eye clean --video <video>  # phân đội theo màu bib, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> outputs/tracks_clean.csv (+ .meta.json)
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
 ```
 
@@ -28,7 +28,7 @@ uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo 
 - `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
 - `detection/`: `Detections` (box, conf, class, track_id, foot point), `PlayerDetector` (YOLO, MPS), `points_in_mask`
 - `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập), `track_video` (detect → lọc theo mask sân → track → tọa độ mét + màu thân áo), ghi CSV
-  - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `stitch.py` bỏ track rác + nối đoạn
+  - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `appearance.py` ngoại hình ngoài bib (tay áo trong, quần, tất, giày) để nhận lại người, `stitch.py` bỏ rác/người ngoài biên + nối đoạn theo bậc khoảng mất hình
 - `viz/`: `Marks` + `compose_frame` (box, nhãn, minimap góc trên trái), `render.py` vẽ lại video từ bảng track
 - `analytics/`: tính chỉ số, heatmap
 - `viz/`: vẽ kết quả lên video, dashboard
@@ -48,14 +48,15 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 
 ## Tài liệu
 - `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
+- `docs/stitching.md`: luật nối track, ngưỡng ngoại hình và số đo đằng sau. Đổi ngưỡng/luật trong `stitch.py` thì cập nhật file này.
 
 ## Detect / tracking
 - Weights đặt ở `weights/` (gitignore), mặc định `weights/yolo26m.pt` (Ultralytics chính thức). Code không tự tải weights.
 - Ultralytics bị tắt auto-install/download (`YOLO_AUTOINSTALL=false`, `YOLO_OFFLINE=true`): thêm dependency qua `pyproject.toml` + `uv`.
 - `imgsz` 1920 là điểm cân bằng: 3840 chỉ thêm ~1 người mà chậm 4.5x. Tốc độ ~8.5 fps trên M4 Pro (MPS).
 - Lọc người ngoài sân bằng foot point trong `pitch_mask` (margin 1.5m) TRƯỚC khi track.
-- ID bị tách khi cầu thủ đi vào vùng khung thành dưới chân camera hoặc chen nhau gần khung thành. `clean` chỉ tự nối khi mất hình <= 3s, cùng đội, khoảng cách trong tầm chạy (8 m/s): cố ý bảo thủ vì đội có THAY NGƯỜI giữa trận và bib KHÔNG có số (người vào có thể mặc lại bib của người ra). Đoạn mất hình dài hơn để bước gán tên thủ công xử lý.
-- Thủ môn không mặc bib → `team = -1`.
+- ID bị tách khi cầu thủ bị che, chen nhau ở khung thành hoặc ra khỏi sân. Đội có THAY NGƯỜI giữa trận, bib KHÔNG có số, có người ra uống nước rồi vào lại, có người cổ vũ ở biên: `clean` nối theo bậc khoảng mất hình, mất hình càng lâu càng đòi ngoại hình giống chặt. Nối nhầm tệ hơn bỏ sót. Chi tiết + số đo: `docs/stitching.md`.
+- Thủ môn trong video mẫu cũng mặc bib (7 người/đội). Người không có bib → `team = -1`.
 
 ## Quy tắc
 Chi tiết trong `.claude/rules/`:

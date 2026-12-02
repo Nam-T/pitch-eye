@@ -8,6 +8,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import cv2
 
@@ -29,6 +30,10 @@ from pitch_eye.calibration import (
 )
 from pitch_eye.ingest import VideoOpenError, extract_frames, iter_frames, probe
 from pitch_eye.ingest.video import BGRImage
+
+if TYPE_CHECKING:
+    from pitch_eye.detection.detections import FloatArray
+    from pitch_eye.tracking.table import TrackTable
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -248,15 +253,27 @@ def _cmd_track(args: argparse.Namespace) -> int:
 def _cmd_clean(args: argparse.Namespace) -> int:
     import numpy as np
 
+    from pitch_eye.calibration.pitch import DEFAULT_PITCH
+    from pitch_eye.tracking.appearance import track_appearance
     from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
     from pitch_eye.tracking.table import TrackTable, summarize_tracks
     from pitch_eye.tracking.teams import NO_TEAM, classify_teams
 
+    pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
+    if pitch is None:
+        print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
     table = TrackTable.read_csv(args.tracks)
-    summaries = summarize_tracks(table)
+    summaries = summarize_tracks(table, pitch or DEFAULT_PITCH)
     teams, team_model = classify_teams(summaries)
-    cfg = StitchConfig(max_gap_s=args.max_gap)
-    result = stitch_tracks(summaries, teams, cfg)
+    appearance: dict[int, FloatArray] = {}
+    if args.video is None:
+        print("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
+    else:
+        print(f"Reading player appearance from {args.video} ...", flush=True)
+        appearance = track_appearance(args.video, table)
+        print(f"  appearance for {len(appearance)}/{len(summaries)} tracks")
+    cfg = StitchConfig()
+    result = stitch_tracks(summaries, teams, cfg, appearance)
 
     ids = table["track_id"].astype(np.int64)
     keep = np.isin(ids, list(result.player_track))
@@ -268,36 +285,54 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     )
     clean.write_csv(args.out)
 
+    players = sorted(set(result.player_track.values()))
+    by_team: dict[int, list[int]] = {}
+    for p in players:
+        by_team.setdefault(teams[p], []).append(p)
+    crowd = _max_on_pitch(clean)
     meta = {
         "teams": [
             {"team": i, "color": team_model.names[i], "bgr": list(team_model.colors_bgr[i])}
             for i in (0, 1)
         ],
         "junk_tracks": result.junk,
+        "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
+        "max_on_pitch": {str(k): v for k, v in crowd.items()},
         "stitch_config": dataclasses.asdict(cfg),
     }
     meta_path = args.out.with_suffix(".meta.json")
     meta_path.write_text(json.dumps(meta, indent=2))
 
-    players = sorted(set(result.player_track.values()))
-    by_team: dict[int, list[int]] = {}
-    for p in players:
-        by_team.setdefault(teams[p], []).append(p)
     print(
         f"{len(summaries)} track ids -> {len(players)} players "
-        f"({len(result.junk)} junk removed, {len(result.links)} fragments joined)"
+        f"({len(result.junk)} junk, {len(result.sideline)} sideline removed, "
+        f"{len(result.links)} fragments joined)"
     )
     for team, members in sorted(by_team.items()):
         label = "no bib" if team == NO_TEAM else f"team {team} ({team_model.names[team]} bib)"
-        print(f"  {label}: {len(members)} -> ids {members}")
+        print(f"  {label}: {len(members)} ids, max {crowd.get(team, 0)} on pitch at once")
+    tiers: dict[str, int] = {}
     for link in result.links:
-        print(
-            f"  joined {link.from_track} -> {link.to_track}: "
-            f"gap {link.gap_s:.1f}s, {link.distance_m:.1f}m"
-        )
+        tiers[link.tier] = tiers.get(link.tier, 0) + 1
+    print("  joins by gap: " + ", ".join(f"{k} {v}" for k, v in tiers.items()))
     print(f"Saved {args.out} and {meta_path}")
     return 0
+
+
+def _max_on_pitch(clean: TrackTable) -> dict[int, int]:
+    """Per team, the most stitched players seen in one frame (7-a-side: 7, keeper in a bib)."""
+    import numpy as np
+
+    out: dict[int, int] = {}
+    frame = clean["frame"].astype(np.int64)
+    team = clean["team"].astype(np.int64)
+    player = clean["player_track"].astype(np.int64)
+    for t in np.unique(team):
+        sel = team == t
+        pairs = np.unique(np.column_stack([frame[sel], player[sel]]), axis=0)
+        out[int(t)] = int(np.bincount(pairs[:, 0] - pairs[:, 0].min()).max())
+    return out
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
@@ -376,10 +411,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cln.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks.csv"))
     p_cln.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.csv"))
     p_cln.add_argument(
-        "--max-gap",
-        type=float,
-        default=3.0,
-        help="Max seconds between fragments to join (keep below a substitution)",
+        "--video",
+        type=Path,
+        help="Source video: compare player appearance to join long gaps safely",
+    )
+    p_cln.add_argument(
+        "--calibration",
+        type=Path,
+        default=Path("outputs/calibration.json"),
+        help="Pitch size for the sideline check",
     )
     p_cln.set_defaults(func=_cmd_clean)
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from pitch_eye.calibration.pitch import DEFAULT_PITCH, PitchTemplate
 from pitch_eye.detection.detections import BoolArray, FloatArray
 
 # Columns written as integers; everything else as decimals.
@@ -85,6 +86,7 @@ class TrackSummary:
     last_xy: FloatArray  # last valid pitch position (m), NaN if none
     colored_fraction: float  # share of rows whose torso is mostly colored (wearing a bib)
     torso_ab: FloatArray  # median Lab (a, b) over colored rows, NaN if none
+    inside_fraction: float = 1.0  # share of positioned rows with the feet inside the lines
 
     @property
     def duration_s(self) -> float:
@@ -92,9 +94,12 @@ class TrackSummary:
 
 
 MIN_TORSO_SATURATION = 0.25  # torso pixel share that must be colored to count as a bib
+LINE_TOLERANCE_M = 0.5  # feet this close outside a line still count as on the pitch
 
 
-def summarize_tracks(table: TrackTable) -> dict[int, TrackSummary]:
+def summarize_tracks(
+    table: TrackTable, pitch: PitchTemplate = DEFAULT_PITCH
+) -> dict[int, TrackSummary]:
     out: dict[int, TrackSummary] = {}
     ids = table["track_id"].astype(np.int64)
     for tid in np.unique(ids):
@@ -105,6 +110,13 @@ def summarize_tracks(table: TrackTable) -> dict[int, TrackSummary]:
         valid = ~np.isnan(xy).any(axis=1)
         sat = rows["torso_sat"][order]
         colored = sat >= MIN_TORSO_SATURATION
+        tol = LINE_TOLERANCE_M
+        inside = (
+            (xy[valid, 0] >= -tol)
+            & (xy[valid, 0] <= pitch.length_m + tol)
+            & (xy[valid, 1] >= -tol)
+            & (xy[valid, 1] <= pitch.width_m + tol)
+        )
         ab = np.column_stack([rows["torso_a"], rows["torso_b"]])[order][colored]
         out[int(tid)] = TrackSummary(
             track_id=int(tid),
@@ -116,5 +128,6 @@ def summarize_tracks(table: TrackTable) -> dict[int, TrackSummary]:
             last_xy=xy[valid][-1] if valid.any() else np.full(2, np.nan),
             colored_fraction=float(np.mean(colored)),
             torso_ab=np.nanmedian(ab, axis=0) if len(ab) else np.full(2, np.nan),
+            inside_fraction=float(np.mean(inside)) if valid.any() else 0.0,
         )
     return out

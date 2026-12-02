@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pitch_eye.tracking.colors import torso_colors
-from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
+from pitch_eye.tracking.stitch import StitchConfig, StitchResult, stitch_tracks
 from pitch_eye.tracking.table import TrackTable, summarize_tracks
 from pitch_eye.tracking.teams import NO_TEAM, classify_teams
 
@@ -149,3 +149,99 @@ def test_render_video_writes_frames(tmp_path: Path) -> None:
         out_width=320,
     )
     assert written == 5 and out.is_file()
+
+
+# --- smart stitching: appearance decides long gaps and vetoes fast substitutions ---
+
+N_PARTS, N_BINS = 4, 64
+
+
+def _look(bin_a: int, bin_b: int | None = None, mix: float = 0.0) -> np.ndarray:
+    """Appearance descriptor: each body part mostly in `bin_a`, a `mix` share in `bin_b`."""
+    part = np.zeros(N_BINS)
+    part[bin_a] = 1.0 - mix
+    if bin_b is not None:
+        part[bin_b] += mix
+    return np.tile(part, N_PARTS)
+
+
+def _stitch(table: TrackTable, looks: dict[int, np.ndarray]) -> StitchResult:
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    return stitch_tracks(summaries, teams, appearance=looks)
+
+
+def _pairs(result: StitchResult) -> list[tuple[int, int]]:
+    return sorted((lk.from_track, lk.to_track) for lk in result.links)
+
+
+def _water_break() -> TrackTable:
+    return _table(
+        _track(1, 0, 10, (20, 10), (25, 0.2), YELLOW),  # walks off at the near sideline
+        _track(2, 70, 80, (25, 0.2), (20, 10), YELLOW),  # back a minute later
+        _track(3, 0, 80, (30, 15), (35, 15), RED),
+        _track(4, 0, 80, (10, 20), (12, 20), YELLOW),  # teammate on the pitch throughout
+    )
+
+
+def test_long_gap_joined_when_same_person() -> None:
+    looks = {1: _look(5), 2: _look(5, 6, 0.02), 3: _look(9), 4: _look(20)}
+    result = _stitch(_water_break(), looks)
+    assert _pairs(result) == [(1, 2)]
+    assert result.links[0].tier == "long"
+
+
+def test_long_gap_not_joined_when_different_person() -> None:
+    looks = {1: _look(5), 2: _look(30), 3: _look(9), 4: _look(20)}
+    assert _pairs(_stitch(_water_break(), looks)) == []
+
+
+def test_long_gap_needs_appearance() -> None:
+    assert _pairs(_stitch(_water_break(), {})) == []
+
+
+def test_fast_substitution_is_vetoed_by_appearance() -> None:
+    table = _table(
+        _track(1, 0, 10, (25, 5), (25, 0.2), YELLOW),  # leaves at the sideline ...
+        _track(2, 11, 20, (25, 0.2), (25, 5), YELLOW),  # ... teammate in the same bib, 1s later
+        _track(3, 0, 20, (30, 15), (35, 15), RED),
+    )
+    assert _pairs(_stitch(table, {1: _look(5), 2: _look(40), 3: _look(9)})) == []
+    assert _pairs(_stitch(table, {1: _look(5), 2: _look(5), 3: _look(9)})) == [(1, 2)]
+    assert _pairs(_stitch(table, {})) == [(1, 2)]  # unknown appearance: position decides
+
+
+def test_ambiguous_long_gap_is_left_alone() -> None:
+    table = _table(
+        _track(1, 0, 10, (20, 10), (25, 0.2), YELLOW),
+        _track(2, 60, 70, (25, 0.2), (20, 10), YELLOW),
+        _track(3, 61, 70, (24, 0.2), (20, 12), YELLOW),  # two look-alikes come back
+        _track(4, 0, 70, (30, 15), (35, 15), RED),
+    )
+    close_twins = {1: _look(5), 2: _look(5, 6, 0.05), 3: _look(5, 6, 0.06), 4: _look(9)}
+    assert _pairs(_stitch(table, close_twins)) == []
+    clear = {1: _look(5), 2: _look(5, 6, 0.05), 3: _look(5, 6, 0.6), 4: _look(9)}
+    assert _pairs(_stitch(table, clear)) == [(1, 2)]
+
+
+def test_sideline_spectator_is_not_a_player() -> None:
+    table = _table(
+        _track(1, 0, 20, (20, 10), (25, 12), YELLOW),
+        _track(2, 0, 20, (30, 15), (35, 15), RED),
+        _track(3, 0, 20, (20, -2), (28, -2.5), YELLOW),  # cheering behind the near sideline
+    )
+    result = _stitch(table, {})
+    assert result.sideline == [3]
+    assert 3 not in result.player_track
+
+
+def test_chain_appearance_pools_fragments() -> None:
+    table = _table(
+        _track(1, 0, 10, (20, 10), (24, 10), YELLOW),
+        _track(2, 11, 20, (25, 10), (25, 0.2), YELLOW),  # unknown look, joined by position
+        _track(3, 80, 90, (25, 0.2), (20, 10), YELLOW),
+        _track(4, 0, 90, (30, 15), (35, 15), RED),
+    )
+    result = _stitch(table, {1: _look(5), 3: _look(5), 4: _look(9)})
+    assert _pairs(result) == [(1, 2), (2, 3)]
+    assert result.player_track[3] == 1

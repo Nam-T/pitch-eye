@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -76,3 +78,37 @@ def test_sharpness_drops_with_blur() -> None:
 def test_isolated() -> None:
     boxes = np.array([[0, 0, 10, 40], [9, 0, 19, 40], [100, 0, 110, 40]], float)
     assert isolated(boxes).tolist() == [False, False, True]
+
+
+def test_track_appearance_from_video(tmp_path: Path) -> None:
+    import cv2
+
+    from pitch_eye.tracking.appearance import AppearanceConfig, track_appearance
+    from pitch_eye.tracking.table import TrackTable
+
+    video = tmp_path / "v.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter.fourcc(*"MJPG"), 10, (200, 200))
+    for i in range(12):
+        writer.write(_player((240, 240, 240), (30, 30, 30), seed=i))
+    writer.release()
+    n = 12
+    rows = {
+        "frame": np.arange(n, dtype=float),
+        "track_id": np.ones(n),
+        "confidence": np.full(n, 0.9),
+        "x1": np.full(n, 80.0),
+        "y1": np.full(n, 40.0),
+        "x2": np.full(n, 120.0),
+        "y2": np.full(n, 160.0),
+    }
+    looks = track_appearance(video, TrackTable(rows), AppearanceConfig(min_box_height_px=30))
+    assert set(looks) == {1}
+    same = describe(_player((240, 240, 240), (30, 30, 30), seed=99), BOX)
+    other = describe(_player((90, 40, 20), (30, 30, 30), seed=98), BOX)
+    assert same is not None and other is not None
+    assert distance(looks[1], same) < distance(looks[1], other)
+
+    # A second box overlapping every crop: no clear crop left, appearance unknown.
+    crowded = TrackTable({k: np.concatenate([v, v]) for k, v in rows.items()})
+    crowded.columns["track_id"][n:] = 2
+    assert track_appearance(video, crowded, AppearanceConfig(min_box_height_px=30)) == {}
