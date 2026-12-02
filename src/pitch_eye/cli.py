@@ -272,6 +272,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         pitch,
         args.video,
         identity=IdentityConfig(no_new_players_before_s=args.no_subs_before),
+        fill=not args.no_fill,
     )
     result, clean, team_model = out.stitch, out.table, out.team_model
     splits, duplicates, handovers, cfg = (
@@ -303,6 +304,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         "identifications": [dataclasses.asdict(i) for i in out.identifications],
         "revivals_cut": out.revivals,
         "stray_rows_dropped": out.stray_rows,
+        "filled_rows": out.filled_rows,
         "max_on_pitch": {str(k): v for k, v in crowd.items()},
         "stitch_config": dataclasses.asdict(cfg),
     }
@@ -449,6 +451,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="No substitute came on before this time: every player seen earlier is one "
         "of those already playing (e.g. 123 for a first substitution at 2:03)",
+    )
+    p_cln.add_argument(
+        "--no-fill",
+        action="store_true",
+        help="Do not add positions for players on the pitch while they are not detected",
     )
     p_cln.set_defaults(func=_cmd_clean)
 

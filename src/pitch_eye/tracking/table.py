@@ -12,7 +12,9 @@ from pitch_eye.calibration.pitch import DEFAULT_PITCH, PitchTemplate
 from pitch_eye.detection.detections import BoolArray, FloatArray
 
 # Columns written as integers; everything else as decimals.
-_INT_COLUMNS = frozenset({"frame", "track_id", "class_id", "team", "player_track", "source_track"})
+_INT_COLUMNS = frozenset(
+    {"frame", "track_id", "class_id", "team", "player_track", "source_track", "filled"}
+)
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,7 @@ flowchart LR
     J -- không --> K[gỡ mối nối, cấm cặp đó] --> I
     J -- có --> L[ghi ngược đội + ID cho cả chuỗi]
     L --> M[kho ảnh cầu thủ: học từ chuỗi dài<br/>rà lại từng đoạn, nhận lại mảnh lẻ]
+    M --> N[điền vị trí lúc không detect được<br/>cột filled]
 ```
 
 ```bash
@@ -162,8 +163,26 @@ Video mẫu (`--no-subs-before 123`): mảnh 422 (115.6–122.7s) chỉ có th�
 
 Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Không có `--no-subs-before`, mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
 
+## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
+Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:
+
+| `filled` | Nghĩa | Vị trí |
+|---|---|---|
+| 0 | detect được | đo |
+| 1 | giữa hai lần thấy cùng một người | nội suy thẳng; quãng đường chạy bị tính **thiếu** chứ không bịa thêm |
+| 2 | trước lần thấy đầu / sau lần thấy cuối, khi trận cho biết người đó đang đá (`--no-subs-before`) | giữ vị trí gần nhất đã biết: chỉ biết là có trên sân, không biết ở đâu |
+
+Không điền:
+- Mất hình > 20s mà lúc mất lẫn lúc hiện lại đều cách vạch <= 2m: coi là ra ngoài (uống nước).
+- Track "chưa chắc" (box ôm hai người).
+- Hàng giữ vị trí (2) không bao giờ làm một đội có quá 6 người mặc bib (hai thủ môn ở nhóm không bib) và ưu tiên người xuất hiện sớm nhất. Ở video mẫu, người vào thay được thấy lần đầu lúc 122.7s, trước mốc 123s, nên nếu không có ràng buộc này thì người đó bị "giữ" từ đầu trận.
+
+Hàng điền có `track_id = -1`, `confidence = 0`, **không có box ảnh**. Video vẽ chúng thành chấm **rỗng** trên bản đồ và không vẽ box. `--no-fill` để tắt.
+
+Video mẫu (`--no-subs-before 123`): thêm 6971 hàng (~3.9 phút-người). Trước 2:03, **mọi frame có đủ 6 + 6 người mặc bib và 2 thủ môn**. Sau 2:03, cầu thủ đỏ 1 (thấy lần cuối lúc 119.8s) không được điền nữa, vì sau lúc thay người thì không còn biết chắc ai trên sân. Nhiều nhất là cầu thủ 1 (43s điền giữa, phần lớn ở điểm mù gần camera) và cầu thủ 2 (30s).
+
 ## Đọc kết quả
-`clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). `.meta.json` lưu `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
+`clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). Cột `filled` (mục 7) phân biệt vị trí đo được với vị trí suy ra. `.meta.json` lưu `filled_rows`, `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).
 
 Video mẫu (2 phút, `--no-subs-before 123`): 182 track → **18 ID cho 15 người** (14 người đá từ đầu + 1 người vào thay lúc 2:03). Mỗi người đá từ đầu giữ **một ID suốt trận**: 12 chuỗi phủ 0–128.5s (cầu thủ 29 từ 6s), cầu thủ đỏ 13 tới 122.7s (rời sân lúc thay người), cầu thủ đỏ 1 tới 119.8s; hai thủ môn mỗi người một ID. Người vào thay là 449. **Không đội nào có lúc quá 6 người.**
 

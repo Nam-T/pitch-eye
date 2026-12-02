@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from pitch_eye.calibration import PitchTemplate
-from pitch_eye.detection.detections import Detections, FloatArray
+from pitch_eye.detection.detections import BoolArray, Detections, FloatArray
 from pitch_eye.ingest.video import BGRImage
 
 Color = tuple[int, int, int]
@@ -25,11 +25,19 @@ class Marks:
     pitch_xy: FloatArray  # (N, 2), NaN = not on the radar
     labels: list[str]
     colors: list[Color]
+    estimated: BoolArray | None = None  # position inferred, not detected: hollow dot, no box
 
     def __post_init__(self) -> None:
         n = len(self.xyxy)
         if not (len(self.pitch_xy) == len(self.labels) == len(self.colors) == n):
             raise ValueError("Marks fields must all have the same length")
+        if self.estimated is not None and len(self.estimated) != n:
+            raise ValueError("Marks fields must all have the same length")
+
+    def is_estimated(self) -> BoolArray:
+        if self.estimated is None:
+            return np.zeros(len(self.xyxy), dtype=bool)
+        return np.asarray(self.estimated, dtype=bool)
 
 
 def track_color(track_id: int) -> Color:
@@ -50,7 +58,11 @@ def draw_boxes(image: BGRImage, marks: Marks) -> BGRImage:
     out = image.copy()
     thickness = max(2, image.shape[1] // 1000)
     font_scale = image.shape[1] / 2400
-    for (x1, y1, x2, y2), label, color in zip(marks.xyxy, marks.labels, marks.colors, strict=True):
+    for (x1, y1, x2, y2), label, color, estimated in zip(
+        marks.xyxy, marks.labels, marks.colors, marks.is_estimated(), strict=True
+    ):
+        if estimated or np.isnan([x1, y1, x2, y2]).any():
+            continue
         cv2.rectangle(out, (round(x1), round(y1)), (round(x2), round(y2)), color, thickness)
         axes = (round((x2 - x1) * 0.6), round((x2 - x1) * 0.2))
         cv2.ellipse(out, (round((x1 + x2) / 2), round(y2)), axes, 0, 0, 360, color, thickness)
@@ -84,11 +96,14 @@ def draw_radar(
 
     for p, q in template.lines().values():
         cv2.line(radar, to_px(*p), to_px(*q), _LINE_WHITE, 1, cv2.LINE_AA)
-    for (x, y), label, color in zip(marks.pitch_xy, marks.labels, marks.colors, strict=True):
+    for (x, y), label, color, estimated in zip(
+        marks.pitch_xy, marks.labels, marks.colors, marks.is_estimated(), strict=True
+    ):
         if np.isnan(x) or np.isnan(y):
             continue
         center = to_px(float(x), float(y))
-        cv2.circle(radar, center, max(3, round(px_per_m * 0.5)), color, -1)
+        radius = max(3, round(px_per_m * 0.5))
+        cv2.circle(radar, center, radius, color, 1 if estimated else -1, cv2.LINE_AA)
         cv2.putText(
             radar,
             label,

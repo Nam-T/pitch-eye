@@ -22,6 +22,7 @@ from pitch_eye.tracking.duplicates import (
     fold_duplicates,
     merge_handovers,
 )
+from pitch_eye.tracking.fill import FillConfig, fill_gaps
 from pitch_eye.tracking.identity import (
     Identification,
     IdentityConfig,
@@ -57,6 +58,7 @@ class CleanResult:
     stray_rows: int = 0
     revivals: int = 0  # tracks cut where they were lost and revived
     identifications: list[Identification] = field(default_factory=list)
+    filled_rows: int = 0  # rows added for players on the pitch but not detected
 
 
 def clean_tracks(
@@ -68,9 +70,12 @@ def clean_tracks(
     appearance: dict[int, FloatArray] | None = None,
     samples: RowSamples | None = None,
     identity: IdentityConfig | None = None,
+    fill: bool = True,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
     the same raw tracks); so does `samples`, the clear crops behind it."""
+    grid_frames, first_row = np.unique(raw["frame"].astype(np.int64), return_index=True)
+    grid_times = raw["time_s"][first_row]
     raw, stray = trim_stray_ends(raw)
     if stray:
         log(f"  dropped {stray} stray rows (a lost track revived for a frame or two)")
@@ -151,6 +156,14 @@ def clean_tracks(
         team=np.array([result.team[int(p)] for p in player], dtype=np.float64),
         player_track=player.astype(np.float64),
     )
+    filled_rows = 0
+    if fill:
+        on_pitch_until = identity.no_new_players_before_s if identity is not None else None
+        kept, filled_rows = fill_gaps(
+            kept, grid_frames, grid_times, pitch, FillConfig(on_pitch_until_s=on_pitch_until)
+        )
+        if filled_rows:
+            log(f"  {filled_rows} rows filled where a player on the pitch was not detected")
     return CleanResult(
         table=kept,
         prepared=table,
@@ -166,4 +179,5 @@ def clean_tracks(
         stray_rows=stray,
         revivals=revivals,
         identifications=identifications,
+        filled_rows=filled_rows,
     )

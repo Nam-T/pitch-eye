@@ -24,6 +24,7 @@ def team_marks_factory(
     """Marks colored by team, labeled by stitched player id.
 
     Prefix '-': no bib (keeper). Prefix '?', grey: a bib, but the team is still unsure.
+    Rows added by `fill_gaps` (column `filled` > 0) are a hollow dot on the radar only.
     """
 
     def make(rows: TrackTable) -> Marks:
@@ -37,6 +38,11 @@ def team_marks_factory(
                 team_colors.get(int(t), UNSURE_COLOR if t == UNSURE_TEAM else NO_TEAM_COLOR)
                 for t in teams
             ],
+            estimated=(
+                np.nan_to_num(rows["filled"]) > 0
+                if "filled" in rows.columns
+                else np.zeros(len(rows), dtype=bool)
+            ),
         )
 
     return make
