@@ -83,7 +83,7 @@ def test_isolated() -> None:
 def test_track_appearance_from_video(tmp_path: Path) -> None:
     import cv2
 
-    from pitch_eye.tracking.appearance import AppearanceConfig, track_appearance
+    from pitch_eye.tracking.appearance import AppearanceConfig, sample_rows, track_appearance
     from pitch_eye.tracking.table import TrackTable
 
     video = tmp_path / "v.avi"
@@ -101,7 +101,9 @@ def test_track_appearance_from_video(tmp_path: Path) -> None:
         "x2": np.full(n, 120.0),
         "y2": np.full(n, 160.0),
     }
-    looks = track_appearance(video, TrackTable(rows), AppearanceConfig(min_box_height_px=30))
+    cfg = AppearanceConfig(frame_step=1, min_box_height_px=30)
+    table = TrackTable(rows)
+    looks = track_appearance(table, sample_rows(video, table, cfg), cfg)
     assert set(looks) == {1}
     same = describe(_player((240, 240, 240), (30, 30, 30), seed=99), BOX)
     other = describe(_player((90, 40, 20), (30, 30, 30), seed=98), BOX)
@@ -111,4 +113,4 @@ def test_track_appearance_from_video(tmp_path: Path) -> None:
     # A second box overlapping every crop: no clear crop left, appearance unknown.
     crowded = TrackTable({k: np.concatenate([v, v]) for k, v in rows.items()})
     crowded.columns["track_id"][n:] = 2
-    assert track_appearance(video, crowded, AppearanceConfig(min_box_height_px=30)) == {}
+    assert track_appearance(crowded, sample_rows(video, crowded, cfg), cfg) == {}

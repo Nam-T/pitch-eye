@@ -43,8 +43,8 @@ class GapTier:
 
 DEFAULT_TIERS = (
     GapTier("short", 3.0, 0.45, needs_appearance=False),
-    GapTier("medium", 10.0, 0.36, needs_appearance=True),
-    GapTier("long", None, 0.28, needs_appearance=True, margin=0.03),
+    GapTier("medium", 10.0, 0.30, needs_appearance=True),
+    GapTier("long", None, 0.22, needs_appearance=True, margin=0.03),
 )
 
 
@@ -54,7 +54,7 @@ class StitchConfig:
     min_mean_conf: float = 0.5
     min_inside_fraction: float = 0.5  # mostly outside the lines: sideline, not a player
     max_speed_mps: float = 8.0  # fast sprint; bounds how far a player can move in a gap
-    slack_m: float = 2.0  # foot-point noise + box jitter
+    slack_m: float = 3.0  # foot-point noise: box jitter, feet hidden by the goal net
     tiers: tuple[GapTier, ...] = DEFAULT_TIERS
 
 

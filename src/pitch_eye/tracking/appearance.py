@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
-from pitch_eye.detection.detections import BoolArray, FloatArray
+from pitch_eye.detection.detections import BoolArray, FloatArray, IntArray
 from pitch_eye.ingest.video import BGRImage, VideoOpenError
 from pitch_eye.tracking.table import TrackTable
 
@@ -156,62 +156,93 @@ def iter_requested_frames(
 
 @dataclass(frozen=True, slots=True)
 class AppearanceConfig:
-    crops_per_track: int = 36
+    frame_step: int = 5  # describe clear boxes every N frames (6 per second at 30 fps)
     min_crops: int = 6  # fewer usable crops: appearance unknown, never trusted
     min_box_height_px: float = 60.0
     min_conf: float = 0.5
     keep_sharpest: float = 0.7
 
 
-def usable_rows(table: TrackTable, cfg: AppearanceConfig) -> BoolArray:
-    """Rows whose crop shows one person clearly: confident, large enough, not touching others."""
+def contact_rows(table: TrackTable, pad: float = 0.1) -> BoolArray:
+    """Rows whose box touches another box in the same frame (two people mixed, or a swap)."""
     frame = table["frame"].astype(np.int64)
     xyxy = np.column_stack([table["x1"], table["y1"], table["x2"], table["y2"]])
-    alone = np.ones(len(table), dtype=bool)
+    contact = np.zeros(len(table), dtype=bool)
     order = np.argsort(frame, kind="stable")
     bounds = np.flatnonzero(np.diff(frame[order])) + 1
     for idx in np.split(order, bounds):
         if len(idx) > 1:
-            alone[idx] = isolated(xyxy[idx])
-    height = xyxy[:, 3] - xyxy[:, 1]
+            contact[idx] = ~isolated(xyxy[idx], pad)
+    return contact
+
+
+def usable_rows(table: TrackTable, cfg: AppearanceConfig) -> BoolArray:
+    """Rows whose crop shows one person clearly: confident, large enough, not touching others."""
+    height = table["y2"] - table["y1"]
     return np.asarray(
-        alone & (table["confidence"] >= cfg.min_conf) & (height >= cfg.min_box_height_px)
+        ~contact_rows(table)
+        & (table["confidence"] >= cfg.min_conf)
+        & (height >= cfg.min_box_height_px)
     )
 
 
-def track_appearance(
-    video: Path, table: TrackTable, cfg: AppearanceConfig | None = None
-) -> dict[int, FloatArray]:
-    """track_id -> pooled appearance descriptor, for tracks with enough clear crops.
+@dataclass(frozen=True, slots=True)
+class RowSamples:
+    """Appearance of sampled rows of a track table (row = index into that table)."""
 
-    Isolation is judged against every row of `table`, so pass the raw track table (with
-    junk tracks still in it): a flicker box over a player still spoils that player's crop.
-    """
+    rows: IntArray  # sorted
+    descriptors: FloatArray  # (n, D)
+    sharpness: FloatArray  # (n,)
+
+    def select(self, rows: IntArray) -> tuple[FloatArray, FloatArray]:
+        """Descriptors and sharpness of the given rows that were sampled."""
+        hit = np.isin(self.rows, rows)
+        return self.descriptors[hit], self.sharpness[hit]
+
+
+def sample_rows(video: Path, table: TrackTable, cfg: AppearanceConfig | None = None) -> RowSamples:
+    """Describe every clear box on every `frame_step`-th frame, in one pass over the video."""
     cfg = cfg or AppearanceConfig()
-    ids = table["track_id"].astype(np.int64)
-    ok = usable_rows(table, cfg)
-    xyxy = np.column_stack([table["x1"], table["y1"], table["x2"], table["y2"]])
     frame = table["frame"].astype(np.int64)
-    requests: list[CropRequest] = []
-    for tid in np.unique(ids):
-        rows = np.flatnonzero((ids == tid) & ok)
-        if len(rows) < cfg.min_crops:
-            continue
-        n = min(cfg.crops_per_track, len(rows))
-        for r in np.unique(rows[np.linspace(0, len(rows) - 1, n).round().astype(np.int64)]):
-            requests.append(CropRequest(int(r), int(frame[r]), xyxy[r]))
-
-    per_track: dict[int, tuple[list[FloatArray], list[float]]] = {}
+    xyxy = np.column_stack([table["x1"], table["y1"], table["x2"], table["y2"]])
+    wanted = np.flatnonzero(usable_rows(table, cfg) & (frame % cfg.frame_step == 0))
+    requests = [CropRequest(int(r), int(frame[r]), xyxy[r]) for r in wanted]
+    rows: list[int] = []
+    descs: list[FloatArray] = []
+    sharp: list[float] = []
     for image, reqs in iter_requested_frames(video, requests):
         for req in reqs:
             desc = describe(image, req.box)
-            if desc is None:
-                continue
-            descs, scores = per_track.setdefault(int(ids[req.key]), ([], []))
-            descs.append(desc)
-            scores.append(sharpness(image, req.box))
-    return {
-        tid: pool(descs, scores, cfg.keep_sharpest)
-        for tid, (descs, scores) in per_track.items()
-        if len(descs) >= cfg.min_crops
-    }
+            if desc is not None:
+                rows.append(req.key)
+                descs.append(desc)
+                sharp.append(sharpness(image, req.box))
+    order = np.argsort(rows)
+    n_dims = len(BODY_PARTS) * int(np.prod(_BINS))
+    return RowSamples(
+        rows=np.asarray(rows, dtype=np.int64)[order],
+        descriptors=np.asarray(descs).reshape(-1, n_dims)[order],
+        sharpness=np.asarray(sharp, dtype=np.float64)[order],
+    )
+
+
+def pool_rows(samples: RowSamples, rows: IntArray, cfg: AppearanceConfig) -> FloatArray | None:
+    """Pooled appearance over the sampled rows among `rows`; None if too few."""
+    descs, sharp = samples.select(rows)
+    if len(descs) < cfg.min_crops:
+        return None
+    return pool(list(descs), sharp.tolist(), cfg.keep_sharpest)
+
+
+def track_appearance(
+    table: TrackTable, samples: RowSamples, cfg: AppearanceConfig | None = None
+) -> dict[int, FloatArray]:
+    """track_id -> pooled appearance, for tracks with enough clear sampled crops."""
+    cfg = cfg or AppearanceConfig()
+    ids = table["track_id"].astype(np.int64)
+    out: dict[int, FloatArray] = {}
+    for tid in np.unique(ids):
+        pooled = pool_rows(samples, np.flatnonzero(ids == tid), cfg)
+        if pooled is not None:
+            out[int(tid)] = pooled
+    return out

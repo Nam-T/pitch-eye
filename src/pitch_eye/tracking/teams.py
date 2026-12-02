@@ -19,11 +19,18 @@ class TeamModel:
     centers_ab: FloatArray  # (2, 2) Lab (a, b) per team, ordered by hue
     names: tuple[str, str]
     colors_bgr: tuple[tuple[int, int, int], tuple[int, int, int]]
+    max_distance: float  # farther from both bib colors: another kit (e.g. a goalkeeper)
+
+    def nearest(self, ab: FloatArray) -> int:
+        """Closest bib color, however far (one frame's color drifts with the lighting)."""
+        return int(np.argmin(np.linalg.norm(self.centers_ab - ab, axis=1)))
 
     def assign(self, ab: FloatArray) -> int:
         if np.isnan(ab).any():
             return NO_TEAM
-        return int(np.argmin(np.linalg.norm(self.centers_ab - ab, axis=1)))
+        dist = np.linalg.norm(self.centers_ab - ab, axis=1)
+        best = int(np.argmin(dist))
+        return best if dist[best] <= self.max_distance else NO_TEAM
 
 
 def _lab_ab_to_bgr(ab: FloatArray) -> tuple[int, int, int]:
@@ -59,13 +66,16 @@ def classify_teams(
     *,
     min_colored_fraction: float = 0.5,
     min_fit_duration_s: float = 1.0,
+    max_distance_ratio: float = 0.6,
     seed: int = 0,
 ) -> tuple[dict[int, int], TeamModel]:
     """Return track_id -> team (0, 1 or NO_TEAM) and the fitted team colors.
 
     Team colors are learned with k-means (k=2) on the median torso color of tracks that
     clearly wear a bib and last long enough; every bib-wearing track is then assigned to
-    the nearest team color.
+    the nearest team color, unless it is far from both: a saturated kit that is not a bib
+    (a goalkeeper in blue) must not be forced into a team. "Far" is relative to how far
+    apart the two bib colors are (`max_distance_ratio` x their distance).
     """
     wearing_bib = {
         tid: s
@@ -79,6 +89,12 @@ def classify_teams(
             f"got {len(fit)}"
         )
     centers, _ = kmeans2(fit, 2, minit="++", seed=seed)
+    max_distance = max_distance_ratio * float(np.linalg.norm(centers[0] - centers[1]))
+    # Refit without the outliers (other kits) so they do not pull the bib colors.
+    near = np.linalg.norm(fit[:, None, :] - centers[None], axis=2).min(axis=1) <= max_distance
+    if near.sum() >= 2 and not near.all():
+        centers, _ = kmeans2(fit[near], centers, minit="matrix")
+        max_distance = max_distance_ratio * float(np.linalg.norm(centers[0] - centers[1]))
     order = np.argsort(np.arctan2(centers[:, 1], centers[:, 0]))  # stable order by hue
     centers = centers[order]
     colors = (_lab_ab_to_bgr(centers[0]), _lab_ab_to_bgr(centers[1]))
@@ -86,6 +102,7 @@ def classify_teams(
         centers_ab=centers,
         names=(_color_name(colors[0]), _color_name(colors[1])),
         colors_bgr=colors,
+        max_distance=max_distance,
     )
     teams = {
         tid: model.assign(s.torso_ab) if tid in wearing_bib else NO_TEAM

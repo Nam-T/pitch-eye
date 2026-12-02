@@ -254,7 +254,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     import numpy as np
 
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
-    from pitch_eye.tracking.appearance import track_appearance
+    from pitch_eye.tracking.appearance import sample_rows, track_appearance
+    from pitch_eye.tracking.split import split_tracks
     from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
     from pitch_eye.tracking.table import TrackTable, summarize_tracks
     from pitch_eye.tracking.teams import NO_TEAM, classify_teams
@@ -262,15 +263,24 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
     if pitch is None:
         print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
-    table = TrackTable.read_csv(args.tracks)
-    summaries = summarize_tracks(table, pitch or DEFAULT_PITCH)
-    teams, team_model = classify_teams(summaries)
+    pitch = pitch or DEFAULT_PITCH
+    raw = TrackTable.read_csv(args.tracks)
+    _, first_model = classify_teams(summarize_tracks(raw, pitch))
+    table, splits = split_tracks(raw, first_model)
+    table = table.with_columns(source_track=raw["track_id"])
+    for cut in splits:
+        print(
+            f"  cut track {cut.track_id} at {cut.time_s:.1f}s (bib changed "
+            f"{cut.team_before} -> {cut.team_after}): rest is track {cut.new_track_id}"
+        )
+    summaries = summarize_tracks(table, pitch)
+    teams, team_model = classify_teams(summaries)  # again, on tracks that are now pure
     appearance: dict[int, FloatArray] = {}
     if args.video is None:
         print("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
     else:
         print(f"Reading player appearance from {args.video} ...", flush=True)
-        appearance = track_appearance(args.video, table)
+        appearance = track_appearance(table, sample_rows(args.video, table))
         print(f"  appearance for {len(appearance)}/{len(summaries)} tracks")
     cfg = StitchConfig()
     result = stitch_tracks(summaries, teams, cfg, appearance)
@@ -295,6 +305,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
             {"team": i, "color": team_model.names[i], "bgr": list(team_model.colors_bgr[i])}
             for i in (0, 1)
         ],
+        "splits": [dataclasses.asdict(cut) for cut in splits],
         "junk_tracks": result.junk,
         "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
@@ -307,7 +318,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     print(
         f"{len(summaries)} track ids -> {len(players)} players "
         f"({len(result.junk)} junk, {len(result.sideline)} sideline removed, "
-        f"{len(result.links)} fragments joined)"
+        f"{len(splits)} ID switches cut, {len(result.links)} fragments joined)"
     )
     for team, members in sorted(by_team.items()):
         label = "no bib" if team == NO_TEAM else f"team {team} ({team_model.names[team]} bib)"
@@ -321,7 +332,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
 
 
 def _max_on_pitch(clean: TrackTable) -> dict[int, int]:
-    """Per team, the most stitched players seen in one frame (7-a-side: 7, keeper in a bib)."""
+    """Per team, the most stitched players seen in one frame (6 bibs; keepers are no-bib)."""
     import numpy as np
 
     out: dict[int, int] = {}

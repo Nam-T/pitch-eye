@@ -245,3 +245,91 @@ def test_chain_appearance_pools_fragments() -> None:
     result = _stitch(table, {1: _look(5), 3: _look(5), 4: _look(9)})
     assert _pairs(result) == [(1, 2), (2, 3)]
     assert result.player_track[3] == 1
+
+
+# --- goalkeeper kits and ID switches ---
+
+BLUE_KEEPER = (-6.0, -10.0)  # saturated kit, far from both bib colors
+
+
+def test_colored_non_bib_kit_is_not_forced_into_a_team() -> None:
+    players = [  # 6 bibs per team, as in a 7-a-side match
+        _track(i, 0, 5, (4.0 * i, 5), (4.0 * i + 1, 5), YELLOW if i <= 6 else RED)
+        for i in range(1, 13)
+    ]
+    table = _table(*players, _track(13, 0, 5, (48, 15), (49, 15), BLUE_KEEPER))
+    teams, model = classify_teams(summarize_tracks(table))
+    assert teams[13] == NO_TEAM
+    assert len({teams[i] for i in range(1, 7)}) == 1
+    assert len({teams[i] for i in range(7, 13)}) == 1
+    assert teams[1] != teams[7]
+    assert model.nearest(np.array(BLUE_KEEPER)) in (0, 1)  # per-frame vote: no limit
+
+
+def _switch_table(flip_s: float) -> TrackTable:
+    """Track 1 follows a yellow player, then (from 5s) a red one for `flip_s` seconds."""
+    yellow = _track(1, 0, 5, (10, 10), (15, 10), YELLOW)
+    red = _track(1, 5.1, 5.1 + flip_s, (15.5, 10), (16, 12), RED)
+    after = _track(1, 5.2 + flip_s, 12, (16, 12), (20, 12), YELLOW)
+    others = (
+        _track(2, 0, 12, (30, 20), (32, 20), RED),
+        _track(3, 0, 12, (40, 5), (42, 5), YELLOW),
+    )
+    return _table(yellow, red, after, *others)
+
+
+def _with_boxes(table: TrackTable) -> TrackTable:
+    """Non-touching boxes (one column per track) so no frame abstains for contact."""
+    x1 = table["track_id"] * 100.0
+    return table.with_columns(
+        x1=x1, y1=np.zeros(len(table)), x2=x1 + 20, y2=np.full(len(table), 60.0)
+    )
+
+
+def test_split_cuts_a_switch_to_the_other_team() -> None:
+    from pitch_eye.tracking.split import split_tracks
+
+    table = _with_boxes(
+        _table(
+            _track(1, 0, 5, (10, 10), (15, 10), YELLOW),
+            _track(1, 5.1, 12, (15.5, 10), (20, 12), RED),
+            _track(2, 0, 12, (30, 20), (32, 20), RED),
+            _track(3, 0, 12, (40, 5), (42, 5), YELLOW),
+        )
+    )
+    _, model = classify_teams(summarize_tracks(table))
+    cut, splits = split_tracks(table, model)
+    assert [(s.track_id, round(s.time_s, 1)) for s in splits] == [(1, 5.0)]
+    ids = cut["track_id"]
+    assert set(ids[cut["time_s"] < 5]) >= {1.0} and splits[0].new_track_id in set(ids)
+    assert np.all(
+        ids[(table["track_id"] == 1) & (table["time_s"] > 5.05)] == splits[0].new_track_id
+    )
+
+
+def test_split_ignores_a_short_flip() -> None:
+    from pitch_eye.tracking.split import split_tracks
+
+    table = _with_boxes(_switch_table(flip_s=1.0))  # opponent crossing in front
+    _, model = classify_teams(summarize_tracks(table))
+    assert split_tracks(table, model)[1] == []
+    long_flip = _with_boxes(_switch_table(flip_s=3.0))  # tracker followed him: switch
+    _, model = classify_teams(summarize_tracks(long_flip))
+    assert len(split_tracks(long_flip, model)[1]) == 2
+
+
+def test_split_ignores_touching_boxes() -> None:
+    from pitch_eye.tracking.split import split_tracks
+
+    table = _table(
+        _track(1, 0, 5, (10, 10), (15, 10), YELLOW),
+        _track(1, 5.1, 12, (15.5, 10), (20, 12), RED),
+        _track(2, 0, 12, (30, 20), (32, 20), RED),
+        _track(3, 0, 12, (40, 5), (42, 5), YELLOW),
+    )
+    n = len(table)
+    same_box = table.with_columns(
+        x1=np.zeros(n), y1=np.zeros(n), x2=np.full(n, 20.0), y2=np.full(n, 60.0)
+    )  # every box overlaps every other: no frame may vote
+    _, model = classify_teams(summarize_tracks(same_box))
+    assert split_tracks(same_box, model)[1] == []
