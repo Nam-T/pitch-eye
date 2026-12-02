@@ -1,0 +1,43 @@
+# Phân tích (analytics)
+
+`pitch-eye analyze` đọc `outputs/tracks_clean.csv` (sau `clean`) và ghi vào `outputs/analysis/`:
+
+```bash
+uv run pitch-eye analyze                     # mặc định: outputs/tracks_clean.csv -> outputs/analysis/
+open outputs/analysis/report.html            # báo cáo: bảng cầu thủ, heatmap, đội hình
+```
+
+```mermaid
+flowchart LR
+    A[tracks_clean.csv<br/>vị trí đã làm mượt, speed_mps, filled] --> B[stats.py<br/>quãng đường, tốc độ, vùng tốc độ]
+    A --> C[heatmap.py<br/>giây trên mỗi ô 0.5m]
+    A --> D[shape.py<br/>vị trí trung bình, dài/rộng đội hình]
+    B & C & D --> E[report.py<br/>players.csv, analysis.json, team_shape.csv, PNG, report.html]
+```
+
+| File | Nội dung |
+|---|---|
+| `players.csv` | mỗi cầu thủ: thời gian trên sân, quãng đường, m/phút, tốc độ max, quãng đường theo vùng tốc độ, số pha tốc độ cao / nước rút, tỉ lệ được detect, phần quãng đường ước lượng |
+| `analysis.json` | như trên + đội hình (trung vị) + cấu hình đã dùng |
+| `team_shape.csv` | mỗi giây, mỗi đội: trọng tâm, độ dài, độ rộng đội hình |
+| `heatmaps/player_<id>.png`, `heatmaps/team_<n>.png` | heatmap |
+| `positions_team_<n>.png` | vị trí trung bình (kèm bán kính di chuyển) |
+| `report.html` | gom tất cả, **chỉ lưu trên máy** (dữ liệu người thật, không publish) |
+
+## Các số đo (`stats.py`)
+- **Thời gian trên sân**: tổng các bước liên tục (hai hàng cách nhau <= 0.2s). Tính cả frame được điền (`filled` > 0): người đó vẫn đang đá.
+- **Quãng đường**: tổng độ dài đường đi đã làm mượt. Phần đi qua frame không detect được ghi riêng (`inferred_distance_m`). Đường suy ra ngắn hơn đường thật, nên quãng đường bị tính **thiếu** chứ không thừa.
+- **Vùng tốc độ** (ngưỡng thường dùng trong tracking bóng đá): đi bộ < 7.2 km/h, chạy chậm < 14.4, chạy < 19.8, tốc độ cao < 25.2, nước rút từ 25.2 km/h. Pha tốc độ cao / nước rút: giữ trên ngưỡng >= 1s.
+- **Tốc độ max**: quãng đường tốt nhất trong **1 giây** chia 1s, chỉ trên đoạn có >= 80% frame detect được. Tốc độ tức thời từng frame không dùng được: ở video mẫu, đỉnh tức thời 31 km/h của cầu thủ 1 là gai do box bị mép ảnh cắt, trong khi 2 giây quanh đó chỉ đi 6.7m. Đo kiểu 1 giây cho 11–25 km/h, khớp với những pha chạy xem được trên video (cầu thủ 8 và 11 đi 12–13m trong 2s → 23–25 km/h).
+- Track "chưa chắc" (`team = -3`, box ôm hai người) không có số liệu.
+
+## Đội hình (`shape.py`)
+Chỉ tính 6 người mặc bib của mỗi đội. Thủ môn không mặc bib nên chưa biết thuộc đội nào. Chỉ lấy frame có **đúng 6** người của đội trên bản đồ: lúc thay người có 7 thì bỏ. Độ dài / rộng đo giữa người thứ 2 và thứ 5 (theo trục), để một người dâng cao hay lùi sâu không kéo giãn cả đội hình. Vị trí trung bình chỉ vẽ người có >= 30s trên sân: vài giây của người vào thay cuối trận không nói lên vị trí.
+
+## Video mẫu (2 phút)
+Cầu thủ đá cả 2 phút: 151–239m, tức 70–112 m/phút. Thủ môn: 79–95m. Tốc độ max 13–25 km/h. Tỉ lệ được detect 62–100%: thấp nhất là cầu thủ đỏ 1 (62%), người hay chạy vào điểm mù dưới chân camera.
+
+## Giới hạn
+- Chưa biết đội nào giữ bóng: chưa tách đội hình khi tấn công / phòng ngự.
+- Thủ môn chưa được gán đội (cần biết đội nào giữ khung thành nào; hai đội có đổi sân giữa hiệp không).
+- Video 90 phút có đổi sân giữa hiệp: heatmap và vị trí trung bình nên tách theo hiệp.

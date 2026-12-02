@@ -8,7 +8,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import cv2
 
@@ -352,21 +352,52 @@ def _max_on_pitch(clean: TrackTable) -> dict[int, int]:
     return out
 
 
+def _clean_meta(tracks: Path) -> dict[str, Any]:
+    meta_path = tracks.with_suffix(".meta.json")
+    try:
+        meta: dict[str, Any] = json.loads(meta_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read {meta_path} (run 'pitch-eye clean' first): {exc}") from exc
+    return meta
+
+
+def _team_colors(meta: dict[str, Any]) -> dict[int, tuple[int, int, int]]:
+    return {
+        int(t["team"]): (int(t["bgr"][0]), int(t["bgr"][1]), int(t["bgr"][2]))
+        for t in meta["teams"]
+    }
+
+
+def _cmd_analyze(args: argparse.Namespace) -> int:
+    from pitch_eye.analytics.report import TeamInfo, analyze
+    from pitch_eye.tracking.table import TrackTable
+
+    template = (
+        load_calibration(args.calibration).template if args.calibration.is_file() else DEFAULT_PITCH
+    )
+    meta = _clean_meta(args.tracks)
+    colors = _team_colors(meta)
+    teams = {
+        int(t["team"]): TeamInfo(f"{t['color']} bib", colors[int(t["team"])]) for t in meta["teams"]
+    }
+    result = analyze(TrackTable.read_csv(args.tracks), template, teams, args.out)
+    print(f"{'ID':>5} {'team':>5} {'min':>5} {'dist m':>7} {'m/min':>6} {'max km/h':>8} {'det':>5}")
+    for s in result.players:
+        print(
+            f"{s.player:5d} {s.team:5d} {s.time_on_pitch_s / 60:5.1f} {s.distance_m:7.0f} "
+            f"{s.meters_per_minute:6.0f} {s.top_speed_kmh:8.1f} {s.detected_share:5.0%}"
+        )
+    print(f"Open {args.out / 'report.html'}")
+    return 0
+
+
 def _cmd_render(args: argparse.Namespace) -> int:
     from pitch_eye.tracking.table import TrackTable
     from pitch_eye.viz.render import render_video, team_marks_factory
 
     calib = load_calibration(args.calibration)
     table = TrackTable.read_csv(args.tracks)
-    meta_path = args.tracks.with_suffix(".meta.json")
-    try:
-        meta = json.loads(meta_path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"Cannot read {meta_path} (run 'pitch-eye clean' first): {exc}") from exc
-    team_colors = {
-        int(t["team"]): (int(t["bgr"][0]), int(t["bgr"][1]), int(t["bgr"][2]))
-        for t in meta["teams"]
-    }
+    team_colors = _team_colors(_clean_meta(args.tracks))
     t0 = time.perf_counter()
     n = render_video(args.video, table, calib.template, args.out, team_marks_factory(team_colors))
     print(f"Rendered {n} frames in {time.perf_counter() - t0:.0f}s -> {args.out}")
@@ -471,6 +502,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rnd.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
     p_rnd.add_argument("-o", "--out", type=Path, default=Path("outputs/tracks_clean.mp4"))
     p_rnd.set_defaults(func=_cmd_render)
+
+    p_ana = sub.add_parser(
+        "analyze", help="Distance, speed, heatmaps and team shape from cleaned tracks"
+    )
+    p_ana.add_argument("tracks", type=Path, nargs="?", default=Path("outputs/tracks_clean.csv"))
+    p_ana.add_argument("--calibration", type=Path, default=Path("outputs/calibration.json"))
+    p_ana.add_argument("-o", "--out", type=Path, default=Path("outputs/analysis"))
+    p_ana.set_defaults(func=_cmd_analyze)
     return parser
 
 

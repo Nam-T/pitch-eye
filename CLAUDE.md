@@ -21,6 +21,7 @@ uv run pitch-eye detect <video>   # YOLO 1 lần (~7.5 phút / 2 phút video) ->
 uv run pitch-eye track            # đọc detections.npz, track theo đội (vài giây) -> outputs/tracks.csv (mét)
 uv run pitch-eye clean --video <video> [--no-subs-before 123]  # chưa thay người trước 2:03: mọi mảnh lẻ phải là người đang đá; phân đội, cắt chỗ tráo ID, bỏ rác + người ngoài biên, nối đoạn theo vị trí + ngoại hình -> outputs/tracks_clean.csv (+ .meta.json)
 uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo đội), không chạy lại YOLO
+uv run pitch-eye analyze          # quãng đường, tốc độ, heatmap, đội hình -> outputs/analysis/ (report.html chỉ lưu trên máy)
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)
@@ -32,8 +33,8 @@ uv run pitch-eye render <video>   # vẽ tracks_clean.csv lên video (màu theo 
 - `tracking/`: `PlayerTracker` (ByteTrack của Ultralytics dùng độc lập, team-aware: track đã rõ màu bib không bao giờ khớp sang box màu khác), `pipeline.py` (`detect_video` → `team_model_from_detections` → `track_detections`), ghi CSV
   - `colors.py` màu thân áo (Lab a/b + tỉ lệ pixel có màu), `table.py` đọc/ghi CSV + tóm tắt từng track, `teams.py` phân 2 đội bằng k-means (không gán cứng màu), `appearance.py` ngoại hình ngoài bib (tay áo trong, quần, tất, giày) để nhận lại người, `split.py` cắt track khi tracker nhảy sang người đội kia (phiếu màu bib từng frame), cắt chỗ track sống lại sau mất hình >= 0.5s, đội theo phiếu frame đứng riêng (`vote_teams`), `duplicates.py` gộp box trùng (hai ID thay phiên trên một người) + trả ID gốc khi ID mới chiếm cầu thủ trước lúc ID cũ tắt (`find_handovers`), `stitch.py` bỏ rác/người ngoài biên + nối đoạn theo bậc khoảng mất hình (tốt nhất trước, rồi nhìn lại từng mối nối bằng ngoại hình cả chuỗi trước/sau và gỡ mối sai), `clean.py` ghép toàn bộ luồng `clean` (`clean_tracks`), `smooth.py` làm mượt đường đi (Kalman + RTS, nhiễu theo khoảng cách camera, bỏ điểm nhảy vô lý; giữ `x_m_raw`, thêm `speed_mps`), `fill.py` điền vị trí lúc cầu thủ trên sân không detect được (cột `filled`: 0 đo, 1 nội suy, 2 giữ vị trí), `identity.py` kho ảnh cầu thủ: học LDA từ các chuỗi dài của chính trận, rà ngược từng đoạn và nhận lại mảnh lẻ
 - `viz/`: `Marks` + `compose_frame` (box, nhãn, minimap góc trên trái), `render.py` vẽ lại video từ bảng track
-- `analytics/`: tính chỉ số, heatmap
-- `viz/`: vẽ kết quả lên video, dashboard
+- `analytics/`: `stats.py` quãng đường / tốc độ / vùng tốc độ / nước rút (tốc độ max = tốt nhất trong 1s), `heatmap.py`, `shape.py` vị trí trung bình + dài/rộng đội hình, `report.py` ghi CSV/JSON/PNG/report.html. Chi tiết: `docs/analytics.md`
+- `viz/plots.py`: ảnh sân nhìn từ trên (heatmap, vị trí trung bình)
 
 ## Stack
 Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS (Apple Silicon). Dev: ruff, mypy strict, pytest. Tham khảo: roboflow/sports, SoccerTrack, floodlight, mplsoccer.
@@ -50,6 +51,7 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 
 ## Tài liệu
 - `docs/calibration.md`: giải thích các mốc sân (near/far, vạch và điểm), cách click, xử lý khi kết quả sai. Đổi tên mốc hoặc luồng calibrate thì cập nhật file này.
+- `docs/analytics.md`: các số đo, cách tính và giới hạn. Đổi cách tính trong `analytics/` thì cập nhật file này.
 - `docs/stitching.md`: luật nối track, ngưỡng ngoại hình và số đo đằng sau. Đổi ngưỡng/luật trong `stitch.py` thì cập nhật file này.
 
 ## Detect / tracking
