@@ -169,7 +169,7 @@ uv run pitch-eye calibrate <video> --at 10 --fresh
 | Đường vàng khớp ở giữa ảnh nhưng lệch ở hai mép | Méo SuperView mạnh ở mép | Click thêm điểm trên các vạch **sát mép ảnh**. Lần sau quay chế độ **Linear** |
 | Sai số chân cột khung thành lớn (vài mét) | Kích thước khung thành sai, hoặc click vào đỉnh cột thay vì chân cột | Đo lại rồi `refit --goal-width ...`, hoặc click lại đúng chân cột |
 | Một vạch lệch hẳn | Click nhầm sang vạch của sân bên cạnh | Chọn vạch đó, nhấn `c` để xoá rồi click lại |
-| Báo `distortion NOT fitted`, hoặc chỉ có `k1, k2, kx` | Chưa đủ click cho mô hình méo đầy đủ (cần khoảng 29 ràng buộc: mỗi mốc điểm tính 2, mỗi click trên vạch tính 1) | Click thêm điểm trên các vạch, khoảng 10 điểm mỗi vạch |
+| Báo `distortion NOT fitted`, hoặc chỉ có `k1, k2, kx` | Chưa đủ click cho mô hình méo đầy đủ (cần ít nhất 21 ràng buộc: mỗi mốc điểm tính 2, mỗi click trên vạch tính 1) | Click thêm điểm trên các vạch, khoảng 10 điểm mỗi vạch |
 | Một mốc điểm lệch gần 1m dù click trông đúng | Mốc không có dấu kẻ thật (ví dụ `center_spot` khi sân không kẻ chấm) | Bỏ mốc đó: chọn mốc, nhấn `c` |
 
 ## Gợi ý cho lần quay sau
@@ -184,8 +184,8 @@ Tool tự chọn mô hình theo số click có được:
 
 | Số ràng buộc | Tham số méo | Ghi chú |
 |---|---|---|
-| Từ 29 trở lên | `k1, k2, k3, kx, kx2` | Đầy đủ, hợp với SuperView. `k3, kx2` bị giữ gần 0 trừ khi dữ liệu thật sự cần, để tránh "học vẹt" |
-| Từ 19 trở lên | `k1, k2, kx` | Méo thùng cộng kéo giãn ngang cơ bản |
+| Từ 21 trở lên | `k1, k2, k3, kx, kx2` | Đầy đủ, hợp với SuperView. `k3, kx2` bị giữ gần 0 trừ khi dữ liệu thật sự cần, để tránh "học vẹt" |
+| Từ 15 trở lên | `k1, k2, kx` | Méo thùng cộng kéo giãn ngang cơ bản |
 | Ít hơn | không | Chỉ dùng homography |
 
 Mô hình này được chọn bằng kiểm tra chéo trên click thật (bỏ ra từng mốc rồi đo sai số) và trên dữ liệu giả lập. Từng thử cho tâm ống kính tự do, nhưng cho ra nghiệm vô lý về vật lý nên đã loại.
