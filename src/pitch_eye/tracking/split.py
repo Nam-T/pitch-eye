@@ -22,6 +22,7 @@ See docs/stitching.md.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
 
@@ -30,7 +31,8 @@ import numpy as np
 from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.appearance import contact_rows
 from pitch_eye.tracking.table import MIN_TORSO_SATURATION, TrackTable
-from pitch_eye.tracking.teams import BIB_TEAMS, UNSURE_TEAM, TeamModel
+from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM, TeamModel
+from pitch_eye.tracking.tracker import NO_BIB_KIT, UNKNOWN_KIT, KitConfig, detection_kits
 
 ABSTAIN = -2  # row with no usable bib evidence (touching another box, or too little color)
 
@@ -139,36 +141,48 @@ def split_tracks(
 
 
 @dataclass(frozen=True, slots=True)
-class ConfirmConfig:
-    # A bib team stands only on frames where the player stands clear of everyone else.
-    # On the sample match a red player pressed against a yellow one for 1s read yellow
-    # in 12 of 13 frames: only 1 frame was clear. Tracks failing this were all <= 5.2s.
-    min_votes: int = 10
+class VoteConfig:
+    # Each frame where the player stands clear of everyone votes for a kit: one of the
+    # two bibs, or no bib (a colored kit far from both bibs, or no color at all).
+    # On the sample match every track >= 15s had >= 94% of its votes for one kit.
+    # A few clear frames that agree are enough to keep a track out of the other team: a
+    # red player with 6 clear red frames and 1 yellow was otherwise joined to a yellow
+    # player as "unsure".
+    # The median torso color used before put a red and a yellow player with white
+    # inner shirts under bright light into "no bib" (white boxes).
+    min_votes: int = 5
     min_share: float = 0.7
 
 
-def confirm_teams(
+def vote_teams(
     table: TrackTable,
     model: TeamModel,
-    teams: dict[int, int],
-    cfg: ConfirmConfig | None = None,
+    tracks: Iterable[int],
+    cfg: VoteConfig | None = None,
+    kit_cfg: KitConfig | None = None,
 ) -> dict[int, int]:
-    """Teams with UNSURE_TEAM where a bib team rests on too few clear frames.
+    """Team per track from clear frames: 0/1, NO_TEAM, or UNSURE_TEAM.
 
-    Nothing is decided on weak evidence: an unsure track waits for stitching, which joins
-    it by position to the tracks before and after it, and then takes their team.
+    Nothing is decided on weak evidence. A red player pressed against a yellow one read
+    yellow in 12 of 13 frames at 10s on the sample match; only 1 frame was clear. An
+    unsure track waits for stitching, which joins it by position to the tracks before
+    and after it, and then writes their team (and id) back to it.
     """
-    cfg = cfg or ConfirmConfig()
+    cfg = cfg or VoteConfig()
     ids = table["track_id"].astype(np.int64)
-    votes = row_teams(table, model)
-    out = dict(teams)
-    for tid, team in teams.items():
-        if team not in BIB_TEAMS:
-            continue
-        v = votes[ids == tid]
-        v = v[v != ABSTAIN]
-        if len(v) < cfg.min_votes or (v == team).mean() < cfg.min_share:
+    torso = np.column_stack([table["torso_sat"], table["torso_a"], table["torso_b"]])
+    kits = detection_kits(torso, model, kit_cfg)
+    kits[contact_rows(table)] = UNKNOWN_KIT
+    out: dict[int, int] = {}
+    for tid in tracks:
+        v = kits[ids == tid]
+        counts = np.bincount(v[v != UNKNOWN_KIT], minlength=NO_BIB_KIT + 1)
+        n = int(counts.sum())
+        best = int(np.argmax(counts))
+        if n < cfg.min_votes or counts[best] < cfg.min_share * n:
             out[tid] = UNSURE_TEAM
+        else:
+            out[tid] = NO_TEAM if best == NO_BIB_KIT else best
     return out
 
 
@@ -203,3 +217,34 @@ def trim_stray_ends(table: TrackTable, cfg: StrayConfig | None = None) -> tuple[
         if len(rows) - 1 - gaps[-1] <= cfg.max_rows:
             drop[rows[gaps[-1] + 1 :]] = True
     return table.filter(~drop), int(drop.sum())
+
+
+@dataclass(frozen=True, slots=True)
+class GapConfig:
+    # ByteTrack keeps a lost track for 2s and revives it on whichever box fits. On the
+    # sample match, at 99.3s a yellow player's track was lost; 0.13s later a new track
+    # started on him, 0.1m away; at 100.1s the old track was revived on another player
+    # 1.8m off and kept his id. Cutting at every revival lets stitching, which sees both
+    # candidates, decide which one continues the player.
+    min_gap_s: float = 0.5
+
+
+def split_at_gaps(table: TrackTable, cfg: GapConfig | None = None) -> tuple[TrackTable, int]:
+    """Give every part of a track after a gap >= `min_gap_s` its own new track id.
+
+    Returns the table and the number of cuts.
+    """
+    cfg = cfg or GapConfig()
+    ids = table["track_id"].astype(np.int64)
+    times = table["time_s"]
+    new_ids = ids.copy()
+    next_id = int(ids.max()) + 1 if len(ids) else 1
+    cuts = 0
+    for tid in np.unique(ids):
+        rows = np.flatnonzero(ids == tid)
+        rows = rows[np.argsort(times[rows], kind="stable")]
+        for i in np.flatnonzero(np.diff(times[rows]) >= cfg.min_gap_s):
+            new_ids[rows[i + 1 :]] = next_id
+            next_id += 1
+            cuts += 1
+    return table.with_columns(track_id=new_ids.astype(np.float64)), cuts

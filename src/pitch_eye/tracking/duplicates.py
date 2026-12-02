@@ -18,7 +18,7 @@ import numpy as np
 
 from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.table import TrackSummary, TrackTable
-from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, joined_team
+from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, UNSURE_TEAM, joined_team
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,9 +126,13 @@ class HandoverConfig:
     # - different players: >= 1.2m apart and IoU <= 0.32.
     # The image overlap is needed on the far side: when a player's feet are hidden behind
     # another, the box shrinks and the foot point lands metres away (4.3m once at 51s).
+    # When the box shrinks a lot (feet hidden by a player in front), only the head still
+    # matches: box tops 0.09-0.29 box widths apart for the same player, >= 0.33 apart
+    # for different ones (a box around two players at once is the closest).
     max_overlap_s: float = 2.0  # the old id ends at most this long after the new one starts
     max_distance_m: float = 0.6  # median distance on the pitch while both live ...
-    min_iou: float = 0.45  # ... or median overlap of their image boxes
+    min_iou: float = 0.45  # ... or median overlap of their image boxes ...
+    max_head_offset: float = 0.25  # ... or median distance of box tops, in box widths
     max_time_offset_s: float = 0.3  # rows this close in time are compared
     min_pairs: int = 3  # compared rows needed
 
@@ -140,6 +144,7 @@ class Handover:
     overlap_s: float
     distance_m: float  # median while both lived (NaN: feet never mapped)
     iou: float  # median image-box overlap while both lived
+    head_offset: float  # median distance of the box tops, in box widths
 
 
 def find_handovers(
@@ -164,6 +169,10 @@ def find_handovers(
         for a, sa in summaries.items():
             if a == b or joined_team(teams.get(a, NO_TEAM), teams.get(b, NO_TEAM)) is None:
                 continue
+            if teams.get(b) == UNSURE_TEAM:
+                # The newer id of unknown kit was, on the sample match, a box around two
+                # players: merging it bent the player's path off by its box.
+                continue
             overlap = sa.end_s - sb.start_s
             if not (0 <= overlap <= cfg.max_overlap_s):
                 continue
@@ -177,8 +186,9 @@ def find_handovers(
             dist = dist[~np.isnan(dist)]
             median_m = float(np.median(dist)) if len(dist) else float("nan")
             iou = float(np.median(_iou(boxes[old], boxes[new])))
-            if median_m <= cfg.max_distance_m or iou >= cfg.min_iou:
-                found.append(Handover(b, a, overlap, median_m, iou))
+            head = float(np.median(_head_offset(boxes[old], boxes[new])))
+            if median_m <= cfg.max_distance_m or iou >= cfg.min_iou or head <= cfg.max_head_offset:
+                found.append(Handover(b, a, overlap, median_m, iou, head))
     return _one_to_one(found)
 
 
@@ -206,6 +216,14 @@ def _iou(a: FloatArray, b: FloatArray) -> FloatArray:
     inter = wh[:, 0] * wh[:, 1]
     union = _area(a) + _area(b) - inter
     return np.where(union > 0, inter / np.where(union > 0, union, 1), 0.0)
+
+
+def _head_offset(a: FloatArray, b: FloatArray) -> FloatArray:
+    """Row-wise distance between the top-centre points of two boxes, in box widths."""
+    top_a = np.column_stack([(a[:, 0] + a[:, 2]) / 2, a[:, 1]])
+    top_b = np.column_stack([(b[:, 0] + b[:, 2]) / 2, b[:, 1]])
+    width = np.maximum(a[:, 2] - a[:, 0], b[:, 2] - b[:, 0])
+    return np.asarray(np.linalg.norm(top_a - top_b, axis=1) / np.maximum(width, 1.0))
 
 
 def _area(boxes: FloatArray) -> FloatArray:

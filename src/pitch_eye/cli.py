@@ -32,7 +32,6 @@ from pitch_eye.ingest import VideoOpenError, extract_frames, iter_frames, probe
 from pitch_eye.ingest.video import BGRImage
 
 if TYPE_CHECKING:
-    from pitch_eye.detection.detections import FloatArray
     from pitch_eye.tracking.table import TrackTable
 
 
@@ -258,83 +257,24 @@ def _cmd_track(args: argparse.Namespace) -> int:
 
 
 def _cmd_clean(args: argparse.Namespace) -> int:
-    import numpy as np
-
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
-    from pitch_eye.tracking.appearance import sample_rows, track_appearance
-    from pitch_eye.tracking.duplicates import (
-        find_duplicates,
-        find_handovers,
-        fold_duplicates,
-        merge_handovers,
-    )
-    from pitch_eye.tracking.split import confirm_teams, split_tracks, trim_stray_ends
-    from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
-    from pitch_eye.tracking.table import TrackTable, summarize_tracks
-    from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM, classify_teams
+    from pitch_eye.tracking.clean import clean_tracks
+    from pitch_eye.tracking.table import TrackTable
+    from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
 
     pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
     if pitch is None:
         print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
     pitch = pitch or DEFAULT_PITCH
-    raw, stray = trim_stray_ends(TrackTable.read_csv(args.tracks))
-    if stray:
-        print(f"  dropped {stray} stray rows (a lost track revived for a frame or two)")
-    _, first_model = classify_teams(summarize_tracks(raw, pitch))
-    table, splits = split_tracks(raw, first_model)
-    table = table.with_columns(source_track=raw["track_id"])
-    for cut in splits:
-        print(
-            f"  cut track {cut.track_id} at {cut.time_s:.1f}s (bib changed "
-            f"{cut.team_before} -> {cut.team_after}): rest is track {cut.new_track_id}"
-        )
-    summaries = summarize_tracks(table, pitch)
-    teams, team_model = classify_teams(summaries)  # again, on tracks that are now pure
-    teams = confirm_teams(table, team_model, teams)  # weak evidence: decided by the chain
-    unsure = sorted(t for t, team in teams.items() if team == UNSURE_TEAM)
-    if unsure:
-        print(f"  team unsure (too few clear frames), decided by stitching: {unsure}")
-    duplicates = find_duplicates(table, summaries, teams)
-    for dup in duplicates:
-        print(
-            f"  track {dup.track_id} is a second box on track {dup.host_track}'s player "
-            f"({dup.distance_m:.1f}m apart, together in {dup.shared_frames:.0%} of frames)"
-        )
-    if duplicates:
-        table = fold_duplicates(table, duplicates)
-        summaries = summarize_tracks(table, pitch)
-        teams = {tid: teams[tid] for tid in summaries}  # hosts keep their team
-    handovers = find_handovers(table, summaries, teams)
-    for h in handovers:
-        print(
-            f"  track {h.track_id} took over track {h.original_track}'s player "
-            f"({h.overlap_s:.1f}s together, {h.distance_m:.2f}m apart, "
-            f"box overlap {h.iou:.2f}): back to {h.original_track}"
-        )
-    if handovers:
-        table = merge_handovers(table, handovers)
-        summaries = summarize_tracks(table, pitch)
-        teams = {tid: teams[tid] for tid in summaries}
-    appearance: dict[int, FloatArray] = {}
-    if args.video is None:
-        print("No --video: appearance is unknown, only short gaps (<= 3s) are joined")
-    else:
-        print(f"Reading player appearance from {args.video} ...", flush=True)
-        appearance = track_appearance(table, sample_rows(args.video, table))
-        print(f"  appearance for {len(appearance)}/{len(summaries)} tracks")
-    cfg = StitchConfig(pitch=pitch)
-    result = stitch_tracks(summaries, teams, cfg, appearance)
-
-    ids = table["track_id"].astype(np.int64)
-    keep = np.isin(ids, list(result.player_track))
-    clean = table.filter(keep)
-    clean_ids = clean["track_id"].astype(np.int64)
-    clean = clean.with_columns(
-        team=np.array(
-            [result.team[result.player_track[int(t)]] for t in clean_ids], dtype=np.float64
-        ),
-        player_track=np.array([result.player_track[int(t)] for t in clean_ids], dtype=np.float64),
+    out = clean_tracks(TrackTable.read_csv(args.tracks), pitch, args.video)
+    result, clean, team_model = out.stitch, out.table, out.team_model
+    splits, duplicates, handovers, cfg = (
+        out.splits,
+        out.duplicates,
+        out.handovers,
+        out.stitch_config,
     )
+    summaries = out.summaries
     clean.write_csv(args.out)
 
     players = sorted(set(result.player_track.values()))
@@ -353,6 +293,9 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         "junk_tracks": result.junk,
         "sideline_tracks": result.sideline,
         "links": [dataclasses.asdict(link) for link in result.links],
+        "reviewed": [dataclasses.asdict(r) for r in result.reviewed],
+        "revivals_cut": out.revivals,
+        "stray_rows_dropped": out.stray_rows,
         "max_on_pitch": {str(k): v for k, v in crowd.items()},
         "stitch_config": dataclasses.asdict(cfg),
     }
@@ -364,7 +307,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         f"({len(result.junk)} junk, {len(result.sideline)} sideline removed, "
         f"{len(splits)} ID switches cut, {len(duplicates)} duplicate boxes folded, "
         f"{len(handovers)} handovers merged, "
-        f"{len(result.links)} fragments joined)"
+        f"{len(result.links)} fragments joined, {len(result.reviewed)} joins undone on review, "
+        f"{out.revivals} revivals cut)"
     )
     for team, members in sorted(by_team.items()):
         if team == NO_TEAM:

@@ -344,17 +344,40 @@ def test_lost_and_found_mid_pitch_joins_despite_appearance() -> None:
         _track(2, 11.5, 20, (24, 15), (30, 15), YELLOW),
         _track(3, 0, 20, (30, 25), (35, 25), RED),
     )
-    looks = {1: _look(5), 2: _look(40), 3: _look(9)}  # "different" appearance
+    # Back to the camera: the look drifts (0.40) past what an 11.5s gap needs (0.30).
+    looks = {1: _look(5), 2: _look(5, 40, 0.3), 3: _look(9)}
     result = _stitch(mid, looks)
     assert _pairs(result) == [(1, 2)]
     assert result.links[0].interior
 
-    at_line = _table(  # same gap and looks, but at the sideline: could be a substitution
+    at_line = _table(  # a different person, at the sideline: a substitution
         _track(1, 0, 10, (15, 5), (20, 0.5), YELLOW),
         _track(2, 11.5, 20, (24, 0.5), (30, 5), YELLOW),
         _track(3, 0, 20, (30, 25), (35, 25), RED),
     )
-    assert _pairs(_stitch(at_line, looks)) == []
+    assert _pairs(_stitch(at_line, {1: _look(5), 2: _look(40), 3: _look(9)})) == []
+
+
+def test_looking_back_undoes_a_blind_join_of_two_people() -> None:
+    """Position alone joined two people in a crowd; the whole chain shows the mistake."""
+    table = _table(
+        _track(1, 0, 10, (15, 15), (20, 15), YELLOW),
+        _track(2, 10.5, 20, (21, 15), (25, 15), YELLOW),  # no appearance: joined by position
+        _track(3, 20.5, 30, (25.5, 15), (30, 15), YELLOW),  # ... then clearly someone else
+        _track(4, 0, 30, (30, 25), (35, 25), RED),
+    )
+    result = _stitch(table, {1: _look(5), 3: _look(40), 4: _look(9)})
+    assert result.player_track[1] != result.player_track[3]
+    assert [(r.from_track, r.to_track) for r in result.reviewed] in ([(1, 2)], [(2, 3)])
+
+
+def test_interior_rule_does_not_join_blind_over_a_long_gap() -> None:
+    table = _table(
+        _track(1, 0, 10, (15, 15), (20, 15), YELLOW),
+        _track(2, 16, 20, (24, 15), (30, 15), YELLOW),  # 6s later, no appearance known
+        _track(3, 0, 20, (30, 25), (35, 25), RED),
+    )
+    assert _pairs(_stitch(table, {1: _look(5), 3: _look(9)})) == []
 
 
 def test_mid_pitch_rule_still_needs_running_speed() -> None:
@@ -468,7 +491,7 @@ def test_short_unsure_track_is_junk() -> None:
 
 def test_team_on_crowded_frames_only_is_unsure() -> None:
     """A red player pressed against a yellow one reads yellow: no clear frame, no team."""
-    from pitch_eye.tracking.split import confirm_teams
+    from pitch_eye.tracking.split import vote_teams
     from pitch_eye.tracking.teams import UNSURE_TEAM
 
     table = _with_boxes(_scenario())
@@ -478,9 +501,25 @@ def test_team_on_crowded_frames_only_is_unsure() -> None:
     summaries = summarize_tracks(table)
     teams, model = classify_teams(summaries)
     assert teams[10] == teams[1]  # the median torso says yellow ...
-    confirmed = confirm_teams(table, model, teams)
-    assert confirmed[10] == UNSURE_TEAM  # ... but no frame of it was clear
-    assert confirmed[1] == teams[1] and confirmed[3] == teams[3]
+    voted = vote_teams(table, model, summaries)
+    assert voted[10] == UNSURE_TEAM  # ... but no frame of it was clear
+    assert voted[1] == teams[1] and voted[3] == teams[3]
+    assert voted[6] == NO_TEAM  # the keeper: clear frames, no bib
+
+
+def test_bib_washed_out_by_light_is_not_a_keeper() -> None:
+    """Half the frames read 'no color' under a floodlight: unsure, not 'no bib'."""
+    from pitch_eye.tracking.split import vote_teams
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _with_boxes(_scenario())
+    rows = _track(11, 0, 3, (45, 25), (46, 25), YELLOW)
+    rows["torso_sat"][::2] = 0.02
+    lit = _with_boxes(_table(rows))
+    table = TrackTable({k: np.concatenate([table[k], lit[k]]) for k in table.columns})
+    summaries = summarize_tracks(table)
+    _, model = classify_teams(summaries)
+    assert vote_teams(table, model, summaries)[11] == UNSURE_TEAM
 
 
 def test_unsure_track_takes_the_team_of_its_chain() -> None:
@@ -530,3 +569,49 @@ def test_stray_rows_after_a_gap_are_trimmed() -> None:
     assert table["time_s"].max() == pytest.approx(5)
     _, none = trim_stray_ends(_table(main))
     assert none == 0
+
+
+def test_track_revived_after_a_gap_gets_a_new_id() -> None:
+    """ByteTrack revives a lost track on whoever stands near: stitching must decide again."""
+    from pitch_eye.tracking.split import split_at_gaps
+
+    rows = _table(
+        _track(1, 0, 3, (10, 10), (12, 10), YELLOW),
+        _track(1, 3.8, 6, (20, 10), (22, 10), YELLOW),  # 0.8s later, someone else?
+        _track(2, 0, 6, (30, 20), (31, 20), RED),
+    )
+    table, cuts = split_at_gaps(rows)
+    assert cuts == 1
+    ids = table["track_id"].astype(int)
+    assert set(ids[table["time_s"] < 3.5]) == {1, 2}
+    revived = ids[(table["time_s"] > 3.5) & (table["x_m"] < 25)]
+    assert set(revived) == {3}
+    _, none = split_at_gaps(_table(_track(1, 0, 3, (10, 10), (12, 10), YELLOW)))
+    assert none == 0
+
+
+def test_handover_found_by_the_head_when_boxes_differ_in_size() -> None:
+    """Old box hugs the torso, new box takes the legs too: low IoU, feet 3m apart, same head."""
+    table = _handover_table(offset_m=0.0)
+    old = (table["track_id"] == 1) & (table["time_s"] >= 4)
+    y_m = np.where(old, table["y_m"] + 3.0, table["y_m"])
+    y2 = np.where(old, 20.0, table["y2"])  # a third of the height: IoU ~0.33
+    table = table.with_columns(y_m=y_m, y2=y2)
+    assert _handovers(table) == [(2, 1)]
+    shifted = table.with_columns(  # same sizes, heads a box width apart: another player
+        x1=np.where(old, table["x1"] + 20, table["x1"]),
+        x2=np.where(old, table["x2"] + 20, table["x2"]),
+    )
+    assert _handovers(shifted) == []
+
+
+def test_new_id_of_unsure_team_does_not_take_over() -> None:
+    """A box of unknown kit on the player was a box around two people: not a handover."""
+    from pitch_eye.tracking.duplicates import find_handovers
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _handover_table(offset_m=0.1)
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    teams[2] = UNSURE_TEAM
+    assert find_handovers(table, summaries, teams) == []
