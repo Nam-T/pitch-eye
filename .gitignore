@@ -34,3 +34,7 @@ weights/
 .DS_Store
 .idea/
 .vscode/
+
+# Claude Code local (cấu hình cá nhân, không commit)
+CLAUDE.local.md
+.claude/settings.local.json
