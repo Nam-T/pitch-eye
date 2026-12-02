@@ -268,16 +268,18 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         fold_duplicates,
         merge_handovers,
     )
-    from pitch_eye.tracking.split import split_tracks
+    from pitch_eye.tracking.split import confirm_teams, split_tracks, trim_stray_ends
     from pitch_eye.tracking.stitch import StitchConfig, stitch_tracks
     from pitch_eye.tracking.table import TrackTable, summarize_tracks
-    from pitch_eye.tracking.teams import NO_TEAM, classify_teams
+    from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM, classify_teams
 
     pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
     if pitch is None:
         print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
     pitch = pitch or DEFAULT_PITCH
-    raw = TrackTable.read_csv(args.tracks)
+    raw, stray = trim_stray_ends(TrackTable.read_csv(args.tracks))
+    if stray:
+        print(f"  dropped {stray} stray rows (a lost track revived for a frame or two)")
     _, first_model = classify_teams(summarize_tracks(raw, pitch))
     table, splits = split_tracks(raw, first_model)
     table = table.with_columns(source_track=raw["track_id"])
@@ -288,6 +290,10 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         )
     summaries = summarize_tracks(table, pitch)
     teams, team_model = classify_teams(summaries)  # again, on tracks that are now pure
+    teams = confirm_teams(table, team_model, teams)  # weak evidence: decided by the chain
+    unsure = sorted(t for t, team in teams.items() if team == UNSURE_TEAM)
+    if unsure:
+        print(f"  team unsure (too few clear frames), decided by stitching: {unsure}")
     duplicates = find_duplicates(table, summaries, teams)
     for dup in duplicates:
         print(
@@ -324,7 +330,9 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     clean = table.filter(keep)
     clean_ids = clean["track_id"].astype(np.int64)
     clean = clean.with_columns(
-        team=np.array([teams[int(t)] for t in clean_ids], dtype=np.float64),
+        team=np.array(
+            [result.team[result.player_track[int(t)]] for t in clean_ids], dtype=np.float64
+        ),
         player_track=np.array([result.player_track[int(t)] for t in clean_ids], dtype=np.float64),
     )
     clean.write_csv(args.out)
@@ -332,7 +340,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     players = sorted(set(result.player_track.values()))
     by_team: dict[int, list[int]] = {}
     for p in players:
-        by_team.setdefault(teams[p], []).append(p)
+        by_team.setdefault(result.team[p], []).append(p)
     crowd = _max_on_pitch(clean)
     meta = {
         "teams": [
@@ -359,7 +367,12 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         f"{len(result.links)} fragments joined)"
     )
     for team, members in sorted(by_team.items()):
-        label = "no bib" if team == NO_TEAM else f"team {team} ({team_model.names[team]} bib)"
+        if team == NO_TEAM:
+            label = "no bib"
+        elif team == UNSURE_TEAM:
+            label = "team still unsure"
+        else:
+            label = f"team {team} ({team_model.names[team]} bib)"
         print(f"  {label}: {len(members)} ids, max {crowd.get(team, 0)} on pitch at once")
     tiers: dict[str, int] = {}
     for link in result.links:

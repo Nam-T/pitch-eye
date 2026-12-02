@@ -30,7 +30,7 @@ import numpy as np
 from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.appearance import contact_rows
 from pitch_eye.tracking.table import MIN_TORSO_SATURATION, TrackTable
-from pitch_eye.tracking.teams import TeamModel
+from pitch_eye.tracking.teams import BIB_TEAMS, UNSURE_TEAM, TeamModel
 
 ABSTAIN = -2  # row with no usable bib evidence (touching another box, or too little color)
 
@@ -136,3 +136,70 @@ def split_tracks(
             splits.append(Split(int(tid), next_id, float(cut), prev.label, nxt.label))
             next_id += 1
     return table.with_columns(track_id=new_ids.astype(np.float64)), splits
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmConfig:
+    # A bib team stands only on frames where the player stands clear of everyone else.
+    # On the sample match a red player pressed against a yellow one for 1s read yellow
+    # in 12 of 13 frames: only 1 frame was clear. Tracks failing this were all <= 5.2s.
+    min_votes: int = 10
+    min_share: float = 0.7
+
+
+def confirm_teams(
+    table: TrackTable,
+    model: TeamModel,
+    teams: dict[int, int],
+    cfg: ConfirmConfig | None = None,
+) -> dict[int, int]:
+    """Teams with UNSURE_TEAM where a bib team rests on too few clear frames.
+
+    Nothing is decided on weak evidence: an unsure track waits for stitching, which joins
+    it by position to the tracks before and after it, and then takes their team.
+    """
+    cfg = cfg or ConfirmConfig()
+    ids = table["track_id"].astype(np.int64)
+    votes = row_teams(table, model)
+    out = dict(teams)
+    for tid, team in teams.items():
+        if team not in BIB_TEAMS:
+            continue
+        v = votes[ids == tid]
+        v = v[v != ABSTAIN]
+        if len(v) < cfg.min_votes or (v == team).mean() < cfg.min_share:
+            out[tid] = UNSURE_TEAM
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class StrayConfig:
+    # ByteTrack sometimes revives a lost track on some box for a frame or two and loses it
+    # again. On the sample match one such row at the end of a track made it overlap the
+    # player's next track by 0.4s, so the two could not be joined (player 4 at 25s).
+    max_rows: int = 3
+    min_gap_s: float = 0.3
+
+
+def trim_stray_ends(table: TrackTable, cfg: StrayConfig | None = None) -> tuple[TrackTable, int]:
+    """Drop a track's first or last few rows when a gap separates them from the rest.
+
+    Returns the table and the number of rows dropped.
+    """
+    cfg = cfg or StrayConfig()
+    ids = table["track_id"].astype(np.int64)
+    times = table["time_s"]
+    drop = np.zeros(len(table), dtype=bool)
+    for tid in np.unique(ids):
+        rows = np.flatnonzero(ids == tid)
+        rows = rows[np.argsort(times[rows], kind="stable")]
+        if len(rows) <= 2 * cfg.max_rows:
+            continue
+        gaps = np.flatnonzero(np.diff(times[rows]) >= cfg.min_gap_s)
+        if len(gaps) == 0:
+            continue
+        if gaps[0] + 1 <= cfg.max_rows:
+            drop[rows[: gaps[0] + 1]] = True
+        if len(rows) - 1 - gaps[-1] <= cfg.max_rows:
+            drop[rows[gaps[-1] + 1 :]] = True
+    return table.filter(~drop), int(drop.sum())

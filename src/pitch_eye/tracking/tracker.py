@@ -10,6 +10,11 @@ while the track was briefly lost). Given the bib colors, every detection gets a 
 and a track with a clearly established bib color is never matched to a detection showing
 the other bib color.
 
+Boxes touching another box still carry their kit, even though the torso may be partly the
+neighbour's: ignoring them let a red track walk onto a yellow player during contact on the
+sample match. A track wrongly cut that way gets an unsure team in `clean` and is put back
+by stitching (split.confirm_teams).
+
 Only bib against bib is forbidden. "No bib" is not a hard label: on the sample match the
 keepers' blue and navy kits read as the red bib in about a quarter of their frames, and
 forbidding those matches cut the keepers' tracks into pieces.

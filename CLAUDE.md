@@ -59,6 +59,7 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Lọc người ngoài sân bằng foot point trong `pitch_mask` (margin 1.5m) TRƯỚC khi track.
 - ID bị tách khi cầu thủ bị che, chen nhau ở khung thành hoặc ra khỏi sân. Đội có THAY NGƯỜI giữa trận, bib KHÔNG có số, có người ra uống nước rồi vào lại, có người cổ vũ ở biên: `clean` nối theo bậc khoảng mất hình, mất hình càng lâu càng đòi ngoại hình giống chặt. Nối nhầm tệ hơn bỏ sót. Không ai biến mất giữa sân: mất và hiện lại trong sân (cách vạch >= 2m, <= 10s) thì nối theo vị trí, ngoại hình chỉ xếp hạng. Chi tiết + số đo: `docs/stitching.md`.
 - Mỗi đội 7 người trên sân, thủ môn tính cả. Thủ môn video mẫu KHÔNG mặc bib (áo xanh dương / navy) → `team = -1`; áo có màu nhưng xa màu bib cũng là -1, không ép vào đội.
+- Màu đội chỉ tin từ frame cầu thủ đứng tách riêng; thiếu bằng chứng thì `team = -3` (chưa chắc), bước nối quyết định và ghi ngược. Không ép kết luận trên bằng chứng yếu.
 - Ánh sáng thay đổi theo vị trí trên sân (vùng tối, chói gần camera) làm ngoại hình đổi nhiều hơn khác biệt giữa hai đồng đội: không dùng ngoại hình một mình để cắt track; mọi ngưỡng đã kiểm tra bằng mắt trên crop.
 
 ## Quy tắc

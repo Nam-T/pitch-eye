@@ -18,7 +18,7 @@ import numpy as np
 
 from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.table import TrackSummary, TrackTable
-from pitch_eye.tracking.teams import NO_TEAM
+from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, joined_team
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,7 @@ def find_duplicates(
     found: list[Duplicate] = []
     for b, sb in summaries.items():
         team = teams.get(b, NO_TEAM)
-        if sb.duration_s > cfg.max_duration_s or team == NO_TEAM:
+        if sb.duration_s > cfg.max_duration_s or team not in BIB_TEAMS:
             continue
         best: Duplicate | None = None
         for a, sa in summaries.items():
@@ -162,7 +162,7 @@ def find_handovers(
     found: list[Handover] = []
     for b, sb in summaries.items():
         for a, sa in summaries.items():
-            if a == b or teams.get(a, NO_TEAM) != teams.get(b, NO_TEAM):
+            if a == b or joined_team(teams.get(a, NO_TEAM), teams.get(b, NO_TEAM)) is None:
                 continue
             overlap = sa.end_s - sb.start_s
             if not (0 <= overlap <= cfg.max_overlap_s):

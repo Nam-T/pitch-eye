@@ -28,7 +28,7 @@ from pitch_eye.calibration.pitch import DEFAULT_PITCH, PitchTemplate
 from pitch_eye.detection.detections import FloatArray
 from pitch_eye.tracking.appearance import distance as appearance_distance
 from pitch_eye.tracking.table import TrackSummary
-from pitch_eye.tracking.teams import NO_TEAM
+from pitch_eye.tracking.teams import NO_TEAM, joined_team
 
 _INVALID = 1e9
 
@@ -86,6 +86,7 @@ class Link:
 @dataclass(frozen=True, slots=True)
 class StitchResult:
     player_track: dict[int, int]  # kept track_id -> stitched id (first track of its chain)
+    team: dict[int, int]  # stitched id -> team of the chain (UNSURE_TEAM: never resolved)
     junk: list[int]
     sideline: list[int]
     links: list[Link]
@@ -149,12 +150,15 @@ def stitch_tracks(
         links.extend(new_links)
 
     player_track = {s.track_id: c.head.track_id for c in chains for s in c.members}
-    return StitchResult(player_track=player_track, junk=junk, sideline=sideline, links=links)
+    team = {c.head.track_id: c.team for c in chains}
+    return StitchResult(
+        player_track=player_track, team=team, junk=junk, sideline=sideline, links=links
+    )
 
 
 def _candidate(a: _Chain, b: _Chain, tier: GapTier, cfg: StitchConfig) -> tuple[float, Link] | None:
     """Cost and link for joining chain a's end to chain b's start, or None if not allowed."""
-    if a.team != b.team:
+    if joined_team(a.team, b.team) is None:
         return None
     gap = b.head.start_s - a.tail.end_s
     if gap <= 0 or (tier.max_gap_s is not None and gap > tier.max_gap_s):
@@ -202,24 +206,30 @@ def _join_tier(
 
     rows, cols = linear_sum_assignment(cost)
     successor: dict[int, int] = {}
-    links: list[Link] = []
     for i, j in zip(rows.tolist(), cols.tolist(), strict=True):
-        if cost[i, j] >= _INVALID or not _clear_winner(found, i, j, tier.margin):
-            continue
-        successor[i] = j
-        links.append(found[i, j])
+        if cost[i, j] < _INVALID and _clear_winner(found, i, j, tier.margin):
+            successor[i] = j
 
+    # Follow each chain; an unsure link that would put both bib teams in one chain
+    # (red -> unsure -> yellow, picked in the same round) is dropped.
     has_predecessor = set(successor.values())
+    starts = [i for i in range(n) if i not in has_predecessor]
     merged: list[_Chain] = []
-    for i in range(n):
-        if i in has_predecessor:
-            continue  # absorbed into the chain that precedes it
+    links: list[Link] = []
+    while starts:
+        i = starts.pop()
         chain = _Chain(list(chains[i].members), chains[i].team, list(chains[i].appearances))
-        node = successor.get(i)
-        while node is not None:
-            chain.members.extend(chains[node].members)
-            chain.appearances.extend(chains[node].appearances)
-            node = successor.get(node)
+        node = i
+        while (nxt := successor.get(node)) is not None:
+            team = joined_team(chain.team, chains[nxt].team)
+            if team is None:
+                starts.append(nxt)
+                break
+            chain.team = team
+            chain.members.extend(chains[nxt].members)
+            chain.appearances.extend(chains[nxt].appearances)
+            links.append(found[node, nxt])
+            node = nxt
         merged.append(chain)
     merged.sort(key=lambda c: c.head.start_s)
     return merged, links

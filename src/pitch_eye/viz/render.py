@@ -11,15 +11,20 @@ import numpy as np
 from pitch_eye.calibration import PitchTemplate
 from pitch_eye.ingest import iter_frames, probe
 from pitch_eye.tracking.table import TrackTable
+from pitch_eye.tracking.teams import UNSURE_TEAM
 from pitch_eye.viz.annotate import Color, Marks, compose_frame
 
 NO_TEAM_COLOR: Color = (255, 255, 255)
+UNSURE_COLOR: Color = (150, 150, 150)
 
 
 def team_marks_factory(
     team_colors: dict[int, Color],
 ) -> Callable[[TrackTable], Marks]:
-    """Marks colored by team, labeled by stitched player id ('-' prefix: no bib)."""
+    """Marks colored by team, labeled by stitched player id.
+
+    Prefix '-': no bib (keeper). Prefix '?', grey: a bib, but the team is still unsure.
+    """
 
     def make(rows: TrackTable) -> Marks:
         teams = rows["team"].astype(np.int64)
@@ -27,11 +32,20 @@ def team_marks_factory(
         return Marks(
             xyxy=np.column_stack([rows["x1"], rows["y1"], rows["x2"], rows["y2"]]),
             pitch_xy=np.column_stack([rows["x_m"], rows["y_m"]]),
-            labels=[f"{p}" if t >= 0 else f"-{p}" for t, p in zip(teams, players, strict=True)],
-            colors=[team_colors.get(int(t), NO_TEAM_COLOR) for t in teams],
+            labels=[_label(int(t), int(p)) for t, p in zip(teams, players, strict=True)],
+            colors=[
+                team_colors.get(int(t), UNSURE_COLOR if t == UNSURE_TEAM else NO_TEAM_COLOR)
+                for t in teams
+            ],
         )
 
     return make
+
+
+def _label(team: int, player: int) -> str:
+    if team == UNSURE_TEAM:
+        return f"?{player}"
+    return f"{player}" if team >= 0 else f"-{player}"
 
 
 def render_video(

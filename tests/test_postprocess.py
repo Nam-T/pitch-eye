@@ -464,3 +464,69 @@ def test_short_unsure_track_is_junk() -> None:
     assert not is_junk(sure, cfg)
     long_unsure = summarize_tracks(_table(_track(1, 0, 6, (10, 10), (12, 10), YELLOW, conf=0.55)))
     assert not is_junk(long_unsure[1], cfg)
+
+
+def test_team_on_crowded_frames_only_is_unsure() -> None:
+    """A red player pressed against a yellow one reads yellow: no clear frame, no team."""
+    from pitch_eye.tracking.split import confirm_teams
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _with_boxes(_scenario())
+    pressed = _with_boxes(_table(_track(3, 2, 3.5, (30, 15), (31, 15), YELLOW)))
+    pressed = pressed.with_columns(track_id=np.full(len(pressed), 10.0))  # boxes on track 3's
+    table = TrackTable({k: np.concatenate([table[k], pressed[k]]) for k in table.columns})
+    summaries = summarize_tracks(table)
+    teams, model = classify_teams(summaries)
+    assert teams[10] == teams[1]  # the median torso says yellow ...
+    confirmed = confirm_teams(table, model, teams)
+    assert confirmed[10] == UNSURE_TEAM  # ... but no frame of it was clear
+    assert confirmed[1] == teams[1] and confirmed[3] == teams[3]
+
+
+def test_unsure_track_takes_the_team_of_its_chain() -> None:
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _table(
+        _track(1, 0, 5, (10, 10), (15, 10), RED),
+        _track(2, 5.2, 6.7, (15.3, 10), (16, 10), YELLOW),  # read yellow while pressed
+        _track(3, 6.9, 12, (16.2, 10), (20, 10), RED),
+        _track(4, 0, 12, (30, 20), (31, 20), YELLOW),
+    )
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    teams[2] = UNSURE_TEAM
+    result = stitch_tracks(summaries, teams, StitchConfig())
+    assert result.player_track[2] == result.player_track[3] == 1
+    assert result.team[1] == teams[1] != teams[4]
+
+
+def test_unsure_track_never_joins_both_teams() -> None:
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _table(
+        _track(1, 0, 5, (10, 10), (15, 10), RED),
+        _track(2, 5.2, 6.7, (15.3, 10), (16, 10), YELLOW),
+        _track(3, 6.9, 12, (16.2, 10), (20, 10), YELLOW),  # the next part is yellow
+        _track(4, 0, 12, (30, 20), (31, 20), RED),
+        _track(5, 0, 12, (40, 5), (41, 5), YELLOW),
+    )
+    summaries = summarize_tracks(table)
+    teams, _ = classify_teams(summaries)
+    teams[2] = UNSURE_TEAM
+    result = stitch_tracks(summaries, teams, StitchConfig())
+    assert result.player_track[1] != result.player_track[3]
+    for player, team in result.team.items():
+        members = [t for t, p in result.player_track.items() if p == player]
+        assert {teams[m] for m in members} - {UNSURE_TEAM} <= {team}
+
+
+def test_stray_rows_after_a_gap_are_trimmed() -> None:
+    from pitch_eye.tracking.split import trim_stray_ends
+
+    main = _track(1, 0, 5, (10, 10), (15, 10), YELLOW)
+    stray = _track(1, 5.8, 5.8, (25, 20), (25, 20), YELLOW)  # one row, 0.8s later
+    table, dropped = trim_stray_ends(_table(main, stray))
+    assert dropped == 1
+    assert table["time_s"].max() == pytest.approx(5)
+    _, none = trim_stray_ends(_table(main))
+    assert none == 0

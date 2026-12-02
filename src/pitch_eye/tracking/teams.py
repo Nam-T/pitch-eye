@@ -12,6 +12,10 @@ from pitch_eye.detection.detections import FloatArray
 from pitch_eye.tracking.table import TrackSummary
 
 NO_TEAM = -1  # no bib (goalkeepers, referee, ...) or too little color evidence
+# Looks like a bib, but too few clear frames to tell which: decided later by the chain
+# the track is stitched into (see split.confirm_teams and stitch.py).
+UNSURE_TEAM = -3
+BIB_TEAMS = (0, 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,3 +127,18 @@ def classify_teams(
         for tid, s in summaries.items()
     }
     return teams, model
+
+
+def joined_team(a: int, b: int) -> int | None:
+    """Team of two chains joined together, or None if they cannot be one person.
+
+    An unsure track (a bib, but which one is unclear) may join either bib team and takes
+    its team: the decision is made backwards, from the evidence before and after it.
+    """
+    if a == b:
+        return a
+    if a == UNSURE_TEAM and b in BIB_TEAMS:
+        return b
+    if b == UNSURE_TEAM and a in BIB_TEAMS:
+        return a
+    return None
