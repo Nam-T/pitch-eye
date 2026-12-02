@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Dữ liệu và video (không commit video cầu thủ lên repo public)
+data/
+videos/
+outputs/
+runs/
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.LRV
+*.THM
+
+# Model weights
+*.pt
+*.onnx
+*.engine
+weights/
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
