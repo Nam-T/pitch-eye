@@ -1,0 +1,135 @@
+"""Camera model: pitch plane (meters) <-> image pixels, with lens distortion.
+
+Forward mapping (pitch -> image):
+1. Homography H maps a pitch point to undistorted, normalized image coords `u`
+   (origin at the image center, scaled by half the image width).
+2. Distortion maps `u` to distorted normalized coords `d`:
+       f   = 1 + k1*r^2 + k2*r^4,          r^2 = ux^2 + uy^2
+       dx  = ux * f * (1 + kx*ux^2)        # kx: extra horizontal stretch (GoPro SuperView)
+       dy  = uy * f
+3. Pixels: p = center + d * (width / 2).
+
+The inverse (image -> pitch) undoes distortion by fixed-point iteration.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+FloatArray = NDArray[np.float64]
+
+_UNDISTORT_ITERATIONS = 100
+_UNDISTORT_TOLERANCE = 1e-9
+
+
+def _as_points(points: ArrayLike) -> FloatArray:
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr.reshape(1, -1)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        raise ValueError(f"Expected points with shape (N, 2), got {arr.shape}")
+    return arr
+
+
+def apply_homography(h: FloatArray, points: FloatArray) -> FloatArray:
+    """Apply a 3x3 homography; points mapping to infinity / behind become NaN."""
+    homog = np.column_stack([points, np.ones(len(points))]) @ h.T
+    w = homog[:, 2:3]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = homog[:, :2] / w
+    out[(w[:, 0] <= 1e-12)] = np.nan
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class LensDistortion:
+    k1: float = 0.0
+    k2: float = 0.0
+    kx: float = 0.0
+
+    def _gains(self, u: FloatArray) -> tuple[FloatArray, FloatArray]:
+        r2 = u[:, 0] ** 2 + u[:, 1] ** 2
+        radial = 1.0 + self.k1 * r2 + self.k2 * r2**2
+        return radial * (1.0 + self.kx * u[:, 0] ** 2), radial
+
+    def distort(self, u: FloatArray) -> FloatArray:
+        gx, gy = self._gains(u)
+        return np.column_stack([u[:, 0] * gx, u[:, 1] * gy])
+
+    def undistort(self, d: FloatArray) -> FloatArray:
+        """Invert `distort`; returns NaN where the iteration does not converge."""
+        u = d.copy()
+        for _ in range(_UNDISTORT_ITERATIONS):
+            gx, gy = self._gains(u)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                u_next = np.column_stack([d[:, 0] / gx, d[:, 1] / gy])
+            if np.nanmax(np.abs(u_next - u), initial=0.0) < _UNDISTORT_TOLERANCE:
+                u = u_next
+                break
+            u = u_next
+        residual = np.linalg.norm(self.distort(u) - d, axis=1)
+        u[~(residual < 1e-6)] = np.nan
+        return u
+
+
+@dataclass(frozen=True, slots=True)
+class CameraModel:
+    image_width: int
+    image_height: int
+    homography: FloatArray  # 3x3: pitch meters -> undistorted normalized image coords
+    distortion: LensDistortion = field(default_factory=LensDistortion)
+
+    @property
+    def center(self) -> FloatArray:
+        return np.array([self.image_width / 2.0, self.image_height / 2.0])
+
+    @property
+    def scale(self) -> float:
+        return self.image_width / 2.0
+
+    def normalize(self, pixels: ArrayLike) -> FloatArray:
+        return (_as_points(pixels) - self.center) / self.scale
+
+    def denormalize(self, normalized: FloatArray) -> FloatArray:
+        return normalized * self.scale + self.center
+
+    def pitch_to_image(self, pitch_points: ArrayLike) -> FloatArray:
+        u = apply_homography(self.homography, _as_points(pitch_points))
+        return self.denormalize(self.distortion.distort(u))
+
+    def image_to_pitch(self, pixels: ArrayLike) -> FloatArray:
+        u = self.distortion.undistort(self.normalize(pixels))
+        return apply_homography(np.linalg.inv(self.homography), u)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "image_width": self.image_width,
+            "image_height": self.image_height,
+            "homography": self.homography.tolist(),
+            "distortion": {
+                "k1": self.distortion.k1,
+                "k2": self.distortion.k2,
+                "kx": self.distortion.kx,
+            },
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CameraModel:
+        h = np.asarray(data["homography"], dtype=np.float64)
+        if h.shape != (3, 3):
+            raise ValueError(f"homography must be 3x3, got {h.shape}")
+        dist = data.get("distortion", {})
+        return cls(
+            image_width=int(data["image_width"]),
+            image_height=int(data["image_height"]),
+            homography=h,
+            distortion=LensDistortion(
+                k1=float(dist.get("k1", 0.0)),
+                k2=float(dist.get("k2", 0.0)),
+                kx=float(dist.get("kx", 0.0)),
+            ),
+        )

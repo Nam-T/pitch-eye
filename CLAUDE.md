@@ -14,12 +14,14 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy src tests                     # strict type check
 uv run pitch-eye info <video>             # xem metadata video
 uv run pitch-eye extract-frames <video> -o outputs/frames --every 1
+uv run pitch-eye calibrate <video> --at 10 --goal-width <m>   # click mốc sân, 1 lần / lần đặt camera
+uv run pitch-eye refit outputs/calibration.json --video <video>  # fit lại từ click đã lưu, không mở GUI
 ```
 
 ## Cấu trúc (`src/pitch_eye/`)
 - `cli.py`: entry point `pitch-eye`
 - `ingest/`: đọc video, cắt frame, hiệu chỉnh ống kính
-- `calibration/`: homography sân
+- `calibration/`: template sân (`pitch.py`), camera model homography + méo ống kính (`model.py`), fit từ click (`fit.py`), overlay/top-down/mask (`render.py`), GUI click (`ui.py`), file JSON (`io.py`)
 - `detection/`: detect cầu thủ, bóng, trọng tài
 - `tracking/`: gán ID theo thời gian
 - `analytics/`: tính chỉ số, heatmap
@@ -32,6 +34,10 @@ Python 3.12 (uv), OpenCV, Ultralytics YOLO, supervision (ByteTrack), PyTorch MPS
 - Sân 7 người. Camera đặt trên cao ở giữa đường biên dọc (ngang vạch giữa sân), quay nghiêng xuống thấy toàn sân: cầu thủ phía xa trông nhỏ hơn, cần chú ý khi detect.
 - GoPro 7 ở chế độ Wide/SuperView méo fisheye nặng: ưu tiên quay chế độ Linear, hoặc phải undistort trước khi tính homography.
 - Camera cố định, nên homography chỉ cần tính một lần cho mỗi buổi quay (trừ khi camera bị xê dịch).
+- Hệ tọa độ sân (mét): x dọc sân, 0 ở đường biên ngang bên TRÁI ảnh; y ngang sân, 0 ở biên dọc GẦN camera.
+- Video hiện tại quay SuperView (méo không đều, kéo giãn ngang): camera model có thêm hệ số `kx` cho chiều ngang.
+- Biên dọc gần camera bị khung thành dưới chân camera che: chỉ click vạch thì không đủ biết chiều rộng sân, cần thêm chân cột khung thành (`--goal-width`) hoặc chấm giữa sân.
+- Có các sân bên cạnh trong khung hình: dùng `pitch_mask` để bỏ người ngoài sân.
 
 ## Quy tắc
 Chi tiết trong `.claude/rules/`:
