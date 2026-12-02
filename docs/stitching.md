@@ -19,6 +19,7 @@ flowchart LR
     J -- có --> L[ghi ngược đội + ID cho cả chuỗi]
     L --> M[kho ảnh cầu thủ: học từ chuỗi dài<br/>rà lại từng đoạn, nhận lại mảnh lẻ]
     M --> N[điền vị trí lúc không detect được<br/>cột filled]
+    N --> O[làm mượt đường đi<br/>Kalman + RTS]
 ```
 
 ```bash
@@ -180,6 +181,23 @@ Không điền:
 Hàng điền có `track_id = -1`, `confidence = 0`, **không có box ảnh**. Video vẽ chúng thành chấm **rỗng** trên bản đồ và không vẽ box. `--no-fill` để tắt.
 
 Video mẫu (`--no-subs-before 123`): thêm 6971 hàng (~3.9 phút-người). Trước 2:03, **mọi frame có đủ 6 + 6 người mặc bib và 2 thủ môn**. Sau 2:03, cầu thủ đỏ 1 (thấy lần cuối lúc 119.8s) không được điền nữa, vì sau lúc thay người thì không còn biết chắc ai trên sân. Nhiều nhất là cầu thủ 1 (43s điền giữa, phần lớn ở điểm mù gần camera) và cầu thủ 2 (30s).
+
+## 8. Đường đi mượt như người thật (`smooth.py`)
+Vị trí lấy từ đáy box, mà box rung vài pixel mỗi frame. Ở biên xa, 1px ~ 0.15m. Đo trên video mẫu, so với trung vị trượt:
+
+| Vùng (m tính từ biên gần camera) | 0–15 | 15–20 | 20–25 | 25–30 |
+|---|---|---|---|---|
+| Rung (90th percentile) | 0.08–0.10m | 0.22m | 0.37m | 0.62m |
+
+3.5% bước giữa hai frame liên tiếp ứng với > 10 m/s, 1% với > 21 m/s: không ai chạy nhanh vậy. Có cả bước nhảy hàng mét khi box lỡ ôm chân người bên cạnh.
+
+Mỗi cầu thủ được chạy qua bộ lọc Kalman vận tốc không đổi + làm mượt Rauch-Tung-Striebel (nhìn cả trước lẫn sau):
+- Nhiễu đo tăng theo khoảng cách tới camera: 0.06m + 0.00045 · y².
+- Gia tốc giới hạn ở mức σ 4 m/s²: người tăng tốc, giảm tốc, đổi hướng một cách liên tục.
+- Vị trí không thể tới được (Mahalanobis² > 16) bị bỏ qua. Nếu 10 lần đo liên tiếp cùng chỉ một chỗ mới, đó là cầu thủ thật sự ở đó: bộ lọc bắt đầu lại.
+- Frame không detect được (`filled`) lấy ước lượng đã làm mượt: đường cong thay cho đường thẳng.
+
+Kết quả trên video mẫu: không còn bước nào > 10 m/s (nhanh nhất 8.7 m/s, ngang một pha nước rút). Ở vùng gần camera, đường mượt lệch điểm đo trung vị 0.06m (95%: 0.23m). Thử σ gia tốc từ 1.5 đến 6: đều không có bước > 10 m/s, 4 bám sát nhất mà vẫn mượt. CSV giữ vị trí gốc ở `x_m_raw` / `y_m_raw` và thêm `speed_mps` (tốc độ đã làm mượt). `--no-smooth` để tắt.
 
 ## Đọc kết quả
 `clean` in các lần cắt, số ID mỗi đội, **số người tối đa cùng lúc** (6 người mặc bib/đội; hai thủ môn ở nhóm không bib; vượt quá kéo dài = gán nhầm đội hoặc box trùng) và số link theo bậc. Cột `team`: 0/1 = đội, -1 = không bib, -3 = chưa chắc (không nối được vào chuỗi nào). Cột `filled` (mục 7) phân biệt vị trí đo được với vị trí suy ra. `.meta.json` lưu `filled_rows`, `splits`, `duplicates`, `handovers`, `links` (`gap_s`, `distance_m`, `appearance`, `tier`, `interior`), `reviewed` (mối nối bị gỡ khi nhìn lại), `revivals_cut`, `stray_rows_dropped`, `junk_tracks`, `sideline_tracks`. CSV có cột `source_track` (track gốc trước khi cắt).

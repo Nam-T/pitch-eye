@@ -28,6 +28,7 @@ from pitch_eye.tracking.identity import (
     IdentityConfig,
     refine_with_gallery,
 )
+from pitch_eye.tracking.smooth import smooth_tracks
 from pitch_eye.tracking.split import (
     Split,
     split_at_gaps,
@@ -71,6 +72,7 @@ def clean_tracks(
     samples: RowSamples | None = None,
     identity: IdentityConfig | None = None,
     fill: bool = True,
+    smooth: bool = True,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
     the same raw tracks); so does `samples`, the clear crops behind it."""
@@ -164,6 +166,8 @@ def clean_tracks(
         )
         if filled_rows:
             log(f"  {filled_rows} rows filled where a player on the pitch was not detected")
+    if smooth:
+        kept = smooth_tracks(kept)
     return CleanResult(
         table=kept,
         prepared=table,

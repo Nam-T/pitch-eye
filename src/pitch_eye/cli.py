@@ -273,6 +273,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         args.video,
         identity=IdentityConfig(no_new_players_before_s=args.no_subs_before),
         fill=not args.no_fill,
+        smooth=not args.no_smooth,
     )
     result, clean, team_model = out.stitch, out.table, out.team_model
     splits, duplicates, handovers, cfg = (
@@ -456,6 +457,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-fill",
         action="store_true",
         help="Do not add positions for players on the pitch while they are not detected",
+    )
+    p_cln.add_argument(
+        "--no-smooth",
+        action="store_true",
+        help="Keep the raw foot-point positions (they jitter, most at the far sideline)",
     )
     p_cln.set_defaults(func=_cmd_clean)
 
