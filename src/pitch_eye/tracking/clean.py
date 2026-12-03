@@ -48,7 +48,7 @@ from pitch_eye.tracking.split import (
     vote_teams,
 )
 from pitch_eye.tracking.stitch import StitchConfig, StitchResult, stitch_tracks
-from pitch_eye.tracking.swaps import Swap, cut_swaps, find_swaps
+from pitch_eye.tracking.swaps import KIT_CHANGE, Swap, cut_swaps, find_kit_jumps, find_swaps
 from pitch_eye.tracking.table import TrackSummary, TrackTable, summarize_tracks
 from pitch_eye.tracking.teams import UNSURE_TEAM, TeamModel, classify_teams
 
@@ -205,6 +205,13 @@ def clean_tracks(
         if model is not None and samples is not None:
             team_of = {t: result.team[p] for t, p in result.player_track.items()}
             swaps = find_swaps(table, samples, model, team_of)
+        swapped = {sw.track_id for sw in swaps}
+        first_id = 1 + max([int(np.nanmax(table["track_id"])), *(sw.new_track_id for sw in swaps)])
+        swaps += [
+            sw
+            for sw in find_kit_jumps(table, first_id)
+            if sw.track_id in result.player_track and sw.track_id not in swapped
+        ]
         if swaps:
             table = cut_swaps(table, swaps)
             summaries = summarize_tracks(table, pitch)
@@ -213,6 +220,12 @@ def clean_tracks(
             for sw in swaps:
                 player_track[sw.new_track_id] = sw.new_track_id
                 team[sw.new_track_id] = team[player_track[sw.track_id]]
+                if sw.other_track == KIT_CHANGE:
+                    log(
+                        f"  track {sw.track_id} jumped between a no-bib kit and a bib at "
+                        f"{sw.time_s:.1f}s: rest is track {sw.new_track_id}"
+                    )
+                    continue
                 why = (
                     "no clear crops; teammate lost there, a new track took the spot it left"
                     if np.isnan(sw.change)

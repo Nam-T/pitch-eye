@@ -181,6 +181,8 @@ Khi một bên không có crop rõ (đông người ở biên xa), cú nhảy k�
 
 Cắt ở cú nhảy chân lớn nhất, phần sau thành track mới, và danh sách đóng (6b) quyết định nó là ai. Ở 20261117: một lần cắt, đúng chỗ. ID được đánh lại khi một đường đổi (đường giữ ID của người chiếm phần lớn nó): sau lần sửa này số của hai cầu thủ đổi cho nhau cả trận, nên file tên phải đổi theo.
 
+Cú nhảy kéo dài giữa hai kiểu trang phục cũng bị cắt (`find_kit_jumps`), bất kể crop nói gì: ít nhất 3s ở một bên có tối đa 20% số hàng mặc bib, và bên kia ít nhất 60%. Phiếu bib (mục 2) không cắt "không bib" sang "bib", vì bib trong bóng tối có lúc đọc thành không bib; nhưng nhiều giây liền ngay trước một cú nhảy thì không phải bóng tối. Phần 4 của 20261117, 362s: một track đứng 18s ở vạch khung thành như thủ môn áo xanh đen (0.02-0.13 thân áo có màu), nhảy 10m rồi theo một cầu thủ vàng (0.6-0.9) trong 50s; không cắt thì đường đi của cầu thủ vàng đó không nhận được nó (chồng 3s với mảnh trước của người đó) và hai cầu thủ vàng bị tráo tới hết phần.
+
 ## 6b. Danh sách đóng: đúng số người trên sân (`roster.py`, `--no-subs-before`)
 Bước nối chỉ nối khi chắc, nên mảnh chưa chắc thành ID mới: trận 5:45 ngày 20261117 còn 58 ID cho 14 người. Khi không ai vào thay trước `--no-subs-before`, số người đã biết (6 bib mỗi đội, 2 thủ môn), và mọi mảnh thấy trước mốc đó được chia cùng lúc thành đúng chừng ấy người.
 
@@ -226,7 +228,7 @@ flowchart LR
 
 Mốc người xem đưa chỉ gần đúng, và người ra sân hay mất hình dưới chân camera trước đó, nên đường đi được dừng / bắt đầu ở bất kỳ đâu trong ±15s (`sub_window_s`): thời gian không phủ tính từ mốc đã cho, trong cửa sổ không tính phí vào/ra. Ai ra, ai vào là do bài toán phủ quyết: các mảnh của họ thôi nối được với nhau (ngoại hình, vị trí) ở đúng lúc đó.
 
-Người đã đá trước đó trong ngày rồi vào lại giữ ID cũ: `--sub 0@3:32=254` cho đường đi bắt đầu ở lần thay đó là cầu thủ 254, và `clean` chép tên của mọi ID trùng với video trước (không chỉ người được mang sang), nên tên và tổng ngày đi theo.
+Người đã đá trước đó trong ngày rồi vào lại giữ ID cũ: `--sub 0@3:32=254` cho đường đi bắt đầu ở lần thay đó là cầu thủ 254, và `clean` chép tên của mọi ID trùng với video trước (không chỉ người được mang sang), còn người vào lại sau khi nghỉ cả video trước thì lấy tên từ video gần nhất trước đó trong ngày có tên họ, nên tên và tổng ngày đi theo.
 
 Bước điền (mục 7) chỉ giữ vị trí một người trong lúc danh sách cho họ trên sân: người đã ra không được giữ sau lần thấy cuối, người vào không được giữ trước lần thấy đầu.
 
@@ -262,6 +264,13 @@ Mối nối chỉ so hai mảnh kề nhau, nên một đường đi có thể tr
 Nối hai mảnh khác nhãn, hoặc bắt đầu đường đi của người được mang sang (hay người vào lại, `=ID`) trên mảnh của người khác, tốn `mismatch_cost` (2.0, bằng một khoảng mất hình 40s).
 
 20261117, phần 3 (8:52, `--sub 1@2:18.5 --sub 0@3:32.5=254`; một người ngoài không mặc bib đi tới camera lúc 3:29-3:51 bị bỏ như mảnh không khớp cầu thủ nào). Không có nhãn: hai cầu thủ vàng quần đỏ, và hai người tay áo trắng, bị chéo ở 15s và 316s. Có nhãn nhưng chỉ một ngưỡng 0.17 cho "người mới": hai mảnh mờ của cầu thủ đỏ vào lại (cách chính người đó 0.18-0.19) bị gắn là người mới, đường đi của người đó đứt, và từ 315s người đó bị tráo với một đồng đội. Mảnh đúng cách người của nó 0.04-0.20 và, khi trên 0.12, gần hơn mọi người khác ít nhất 2.5 lần; mảnh của người mới cách 0.23-0.37 và nhiều nhất 2.2 lần: bảng trên tách được hai nhóm. 659 track ID → 16 cầu thủ, mỗi người đã kiểm 12 crop.
+
+#### Sửa cả đường đi (`_repair`)
+Bài toán phủ chỉ so hai mảnh kề nhau, nên nhãn không chặn được một đường đi trôi qua các mảnh không có nhãn: một mảnh 10s quá ít crop, hay một cầu thủ cởi áo khoác nên không còn giống gallery. Sau bài toán phủ, mọi cặp đường đi trong một nhóm được thử hoán đổi: một đoạn của đường này (từ một mảnh tới mảnh khác, hoặc tới hết) đổi chỗ cho các mảnh của đường kia trong cùng khoảng thời gian, nếu cả hai đường vẫn khả thi và tổng chi phí giảm. Chi phí là các mối nối dọc mỗi đường cộng `mismatch_cost` cho mỗi mảnh có nhãn nằm trên đường của người khác, nên gallery giờ tác động lên cả đường đi. Mảnh đầu của một đường không bao giờ bị đổi (chỗ người đó được mang sang hoặc vào sân), và đuôi chỉ đổi giữa hai đường kết thúc cùng một kiểu.
+
+Ngoài ra, một mảnh dài (60+ hàng) trong chuỗi bib mà tối đa 30% số hàng mặc bib được xếp vào nhóm thủ môn: bước nối đã gắn 3 phút cuối của thủ môn áo trắng vào chuỗi của một cầu thủ đỏ (0.14-0.22 có màu; mảnh bib cỡ đó trong ngày không bao giờ dưới 0.50, thủ môn không bao giờ trên 0.24), và danh sách đóng giao chúng cho cầu thủ đỏ đó.
+
+20261117, phần 4 (8:52, `--sub 0@4:14=4`: cầu thủ đỏ vào lại ở phần 3 ra lần nữa, người đã ra ở phần 2 vào lại). 686 track ID → 15 cầu thủ. Cả ba cách sửa trên (nhảy trang phục, mảnh nhạt màu, sửa đường đi) đều cần: thiếu chúng thì thủ môn áo trắng thành cầu thủ đỏ từ 326s, hai cầu thủ vàng bị tráo từ 352s, và cầu thủ vàng cởi áo khoác lúc 83s cách mọi người trong gallery 0.33-0.39. Đã kiểm 12 crop mỗi người.
 
 ## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
 Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:

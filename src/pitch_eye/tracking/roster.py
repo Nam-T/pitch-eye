@@ -41,10 +41,18 @@ labelled differently, or starting a carried player's path (or a returning player
 only compare neighbouring pieces, so without labels a path could drift from one player
 to a look-alike teammate (sample 20261117, third chapter: two yellow players with red
 shorts, and two with white sleeves, crossed at 15s and 316s).
+
+Even with labels, a path can drift through pieces that have none (too few crops, or a
+player who took a jacket off): the cover only sees pairs. So the paths are then repaired
+as wholes (`_repair`): a stretch of one path is swapped with the matching stretch of
+another of its group whenever that lowers their total cost, links plus `mismatch_cost`
+for every labelled piece on the path of someone else (sample 20261117, fourth chapter:
+two yellow players exchanged through a 10s piece with no crops).
 """
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -128,6 +136,12 @@ class RosterConfig:
     # (0.23-0.37 there; returning players' blurred pieces reached 0.19).
     new_min_distance: float = 0.22
     mismatch_cost: float = 2.0
+    # A long piece with no bib in a bib chain is a goalkeeper stitching joined to a player
+    # (sample 20261117, fourth chapter: the white keeper's last 3 minutes, 0.14-0.22 of
+    # its rows coloured; bib pieces of 60+ rows were >= 0.50, keepers <= 0.24).
+    pale_piece_max_colored: float = 0.3
+    pale_piece_min_rows: int = 60
+    repair_rounds: int = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,12 +226,21 @@ def assign_roster(
             d1 <= cfg.known_far_max_distance and ratio >= cfg.known_far_min_ratio
         ):
             return nearest
-        if d1 >= cfg.new_min_distance and summaries[track].end_s > newcomer_from.get(group, np.inf):
+        # someone new comes on in the window: a piece that started before it is not them
+        new_from = newcomer_from.get(group, np.inf)
+        if d1 >= cfg.new_min_distance and summaries[track].start_s >= new_from:
             return NEW_PLAYER
         return None
 
     def group_of(track: int) -> int | None:
         t = team[player_track[track]]
+        s = summaries[track]
+        if (
+            t in BIB_TEAMS
+            and s.n_rows >= cfg.pale_piece_min_rows
+            and s.colored_fraction <= cfg.pale_piece_max_colored
+        ):
+            return NO_TEAM
         if t in BIB_TEAMS or t == NO_TEAM:
             return t
         if t == UNSURE_TEAM and _colored_fraction(chain_of(track), summaries) <= (
@@ -267,8 +290,11 @@ def assign_roster(
             if c.group == g and c.on_pitch
         ][:size]
         paths, left_out = _path_cover(nodes, size, horizon, cfg, subs, anchors)
+        paths = _repair(paths, cfg)
         dropped += left_out
-        for path, came_on, went_off, anchor, incoming in paths:
+        for cover in paths:
+            path, came_on, went_off = cover.nodes, cover.came_on, cover.went_off
+            anchor, incoming = cover.anchor, cover.incoming
             if anchor is not None:
                 new_id = -anchor.track
             elif incoming is not None:
@@ -373,6 +399,27 @@ def identity_space(
 
 
 @dataclass(frozen=True, slots=True)
+class _Path:
+    """One player's pieces from the cover."""
+
+    nodes: list[_Node]
+    came_on: bool  # started at a substitution
+    went_off: bool  # ended at a substitution
+    anchor: _Node | None  # the player of the previous video it continues
+    incoming: int | None  # known id of the player who came on at its substitution
+    sink: int  # which end it reached (paths that reach the same one may swap tails)
+
+    @property
+    def label(self) -> int | None:
+        """Who the gallery should see on this path."""
+        if self.anchor is not None:
+            return -self.anchor.track
+        if self.incoming is not None:
+            return self.incoming
+        return NEW_PLAYER if self.came_on else None
+
+
+@dataclass(frozen=True, slots=True)
 class _End:
     """Where a path starts (a source) or ends (a sink)."""
 
@@ -390,7 +437,7 @@ def _path_cover(
     cfg: RosterConfig,
     subs: list[Substitution],
     anchors: list[_Node] | None = None,
-) -> tuple[list[tuple[list[_Node], bool, bool, _Node | None, int | None]], list[int]]:
+) -> tuple[list[_Path], list[int]]:
     """Exactly `size + len(subs)` paths (some may be empty) covering the nodes; the rest
     dropped. A path: its nodes, whether it came on and whether it went off at a sub, the
     player of the previous video it continues (`anchors`: one per kick-off path), and the
@@ -446,7 +493,7 @@ def _path_cover(
     if cost[rows, cols].max() >= _FORBIDDEN:
         raise ValueError("no roster fits these substitutions")
     nxt = dict(zip(rows.tolist(), cols.tolist(), strict=True))
-    paths: list[tuple[list[_Node], bool, bool, _Node | None, int | None]] = []
+    paths: list[_Path] = []
     for k in range(m):
         path: list[_Node] = []
         j = nxt[n + k]
@@ -455,9 +502,87 @@ def _path_cover(
             j = nxt[j]
         if path:
             anchor = anchors[k] if k < len(anchors) else None
-            paths.append((path, sources[k].sub, sinks[j - n].sub, anchor, sources[k].player))
+            # Regular ends are all alike: a tail may move between any two of them.
+            reached = j - n if sinks[j - n].sub else -1
+            paths.append(
+                _Path(path, sources[k].sub, sinks[j - n].sub, anchor, sources[k].player, reached)
+            )
     dropped = [nodes[i].track for i in range(n) if nxt[i] == i]
     return paths, dropped
+
+
+def _path_cost(nodes: list[_Node], label: int | None, cfg: RosterConfig) -> float | None:
+    """Links along the path plus every labelled piece of someone else; None if a link is
+    impossible. The ends are left out: a repair keeps each path's first piece and end."""
+    cost = 0.0
+    for a, b in itertools.pairwise(nodes):
+        link = _link_cost(a, b, cfg)
+        if link is None:
+            return None
+        cost += link
+    if label is not None:
+        cost += cfg.mismatch_cost * sum(n.known not in (None, label) for n in nodes)
+    return cost
+
+
+def _first_from(nodes: list[_Node], t: float, cfg: RosterConfig) -> int:
+    """Index of the first piece that may follow a piece ending at `t`."""
+    return next((i for i, n in enumerate(nodes) if n.start_s >= t - cfg.max_overlap_s), len(nodes))
+
+
+def _repair(paths: list[_Path], cfg: RosterConfig) -> list[_Path]:
+    """Swap stretches between paths while that lowers the total cost (see module doc).
+
+    A stretch of path p, from its piece i up to (not including) j, trades places with
+    the pieces of path q over the same time; j at the end of p swaps the tails, allowed
+    when both paths reach the same end. The first piece of a path never moves: that is
+    where its player was carried over or came on."""
+    paths = list(paths)
+    if not any(n.known is not None for p in paths for n in p.nodes):
+        return paths
+    for _ in range(cfg.repair_rounds):
+        best: tuple[float, int, int, list[_Node], list[_Node]] | None = None
+        for a in range(len(paths)):
+            for b in range(len(paths)):
+                if a == b:
+                    continue
+                p, q = paths[a], paths[b]
+                now_p = _path_cost(p.nodes, p.label, cfg)
+                now_q = _path_cost(q.nodes, q.label, cfg)
+                if now_p is None or now_q is None:
+                    continue
+                for i in range(1, len(p.nodes)):
+                    k = _first_from(q.nodes, p.nodes[i - 1].end_s, cfg)
+                    if k == 0:
+                        continue
+                    for j in range(i + 1, len(p.nodes) + 1):
+                        if j == len(p.nodes):
+                            if p.sink != q.sink:
+                                continue
+                            m = len(q.nodes)
+                        else:
+                            m = _first_from(q.nodes, p.nodes[j - 1].end_s, cfg)
+                            if m == len(q.nodes):
+                                continue  # q's stretch would take its end: a tail swap
+                        new_p = p.nodes[:i] + q.nodes[k:m] + p.nodes[j:]
+                        new_q = q.nodes[:k] + p.nodes[i:j] + q.nodes[m:]
+                        cost_p = _path_cost(new_p, p.label, cfg)
+                        cost_q = _path_cost(new_q, q.label, cfg)
+                        if cost_p is None or cost_q is None:
+                            continue
+                        gain = now_p + now_q - cost_p - cost_q
+                        if gain > 1e-6 and (best is None or gain > best[0]):
+                            best = (gain, a, b, new_p, new_q)
+        if best is None:
+            break
+        _, a, b, new_p, new_q = best
+        paths[a] = _replace_nodes(paths[a], new_p)
+        paths[b] = _replace_nodes(paths[b], new_q)
+    return paths
+
+
+def _replace_nodes(path: _Path, nodes: list[_Node]) -> _Path:
+    return _Path(nodes, path.came_on, path.went_off, path.anchor, path.incoming, path.sink)
 
 
 def _link_cost(a: _Node, b: _Node, cfg: RosterConfig) -> float | None:

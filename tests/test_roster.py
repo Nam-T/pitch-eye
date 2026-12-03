@@ -6,6 +6,9 @@ from pitch_eye.tracking.roster import (
     Carried,
     RosterConfig,
     Substitution,
+    _Node,
+    _Path,
+    _repair,
     assign_roster,
     one_box_per_player,
 )
@@ -277,3 +280,23 @@ def test_someone_new_is_not_merged_into_a_known_player() -> None:
     player = out.result.player_track
     assert player[2] == 803
     assert player[3] not in (803, 12)
+
+
+def _node(track: int, t0: float, t1: float, known: int | None) -> _Node:
+    here = np.array([10.0, 10.0])
+    return _Node(track, t0, t1, here, here, None, known)
+
+
+def test_repair_swaps_back_a_stretch_reached_through_unlabelled_pieces() -> None:
+    # Each path drifted onto the other player through a piece with no label (x, y): the
+    # cover only compares neighbours, so it could not see it.
+    a1, x, a2 = _node(1, 0, 10, 803), _node(2, 11, 15, None), _node(3, 16, 30, 803)
+    b1, y, b2 = _node(4, 0, 10, 12), _node(5, 11, 15, None), _node(6, 16, 30, 12)
+    anchor_a, anchor_b = _node(-803, -1, 0, 803), _node(-12, -1, 0, 12)
+    paths = [
+        _Path([a1, x, b2], False, False, anchor_a, None, -1),
+        _Path([b1, y, a2], False, False, anchor_b, None, -1),
+    ]
+    fixed = _repair(paths, RosterConfig(60.0, 2))
+    labelled = [[n.track for n in p.nodes if n.known is not None] for p in fixed]
+    assert labelled == [[1, 3], [4, 6]]  # x and y look alike: either may go either way

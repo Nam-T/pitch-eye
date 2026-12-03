@@ -24,6 +24,12 @@ lost at the landing point, and a new track of the team starts where the jump lef
 within `pickup_s` (sample 20261117, second chapter, 5.4s: a track jumped 4.5m in 0.3s
 onto a teammate lost there, and the player it left was picked up 0.3s later by a new
 track). With crops on both sides, appearance still decides.
+
+A jump can also leave a goalkeeper for a player (`find_kit_jumps`): bib votes
+(`split.split_tracks`) do not cut "no bib" to "bib", since a bib in shadow reads as no bib
+for a moment. Seconds of no bib on one side of a lasting jump and a clear bib on the other
+are not shadow (sample 20261117, fourth chapter, 362s: 18s at the goal line with
+0.02-0.13 of the torso coloured, a 10m jump, then a yellow bib at 0.6-0.9).
 """
 
 from __future__ import annotations
@@ -35,7 +41,9 @@ import numpy as np
 from pitch_eye.detection.detections import FloatArray, IntArray
 from pitch_eye.tracking.appearance import RowSamples
 from pitch_eye.tracking.identity import IdentityModel
-from pitch_eye.tracking.table import TrackTable
+from pitch_eye.tracking.table import MIN_TORSO_SATURATION, TrackTable
+
+KIT_CHANGE = -1  # `Swap.other_track` of a jump between kits: no teammate involved
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +64,12 @@ class SwapConfig:
     lookback_s: float = 2.0
     pickup_s: float = 1.0  # a new track starts where the jump left from this soon
     min_after_s: float = 0.5  # a cut on geometry alone leaves at least this much after
+    # A jump between kits: `kit_window_s` each side, at least `kit_min_rows` rows, the
+    # share of rows wearing a bib at most `pale_share` on one side, `bib_share` on the other.
+    kit_window_s: float = 3.0
+    kit_min_rows: int = 30
+    pale_share: float = 0.2
+    bib_share: float = 0.6
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,6 +138,44 @@ def find_swaps(
         swaps.append(Swap(track, other, cut, next_id, change, to_other))
         next_id += 1
     return swaps
+
+
+def find_kit_jumps(table: TrackTable, first_id: int, cfg: SwapConfig | None = None) -> list[Swap]:
+    """Where a track jumped between a no-bib kit and a bib (see module doc); new ids from
+    `first_id`."""
+    cfg = cfg or SwapConfig()
+    ids = table["track_id"].astype(np.int64)
+    times = table["time_s"]
+    xy = np.column_stack([table["x_m"], table["y_m"]])
+    bib = table["torso_sat"] >= MIN_TORSO_SATURATION
+    out: list[Swap] = []
+    w = cfg.jump_window_s
+    for track in np.unique(ids):
+        rows = np.flatnonzero(ids == track)
+        rows = rows[np.argsort(times[rows])]
+        t, p, b = times[rows], xy[rows], bib[rows]
+        step = np.linalg.norm(np.diff(p, axis=0), axis=1)
+        last_cut = -np.inf
+        for k in np.flatnonzero(step > cfg.jump_m / 2):
+            tj = float(t[k + 1])
+            if tj - last_cut < cfg.kit_window_s:
+                continue
+            before = (t >= tj - w) & (t < tj)
+            after = (t >= tj) & (t <= tj + w)
+            if not before.any() or not after.any():
+                continue
+            moved = np.nanmedian(p[after], axis=0) - np.nanmedian(p[before], axis=0)
+            if not np.linalg.norm(moved) >= cfg.jump_m:
+                continue
+            kit_before = (t >= tj - cfg.kit_window_s) & (t < tj)
+            kit_after = (t >= tj) & (t <= tj + cfg.kit_window_s)
+            if kit_before.sum() < cfg.kit_min_rows or kit_after.sum() < cfg.kit_min_rows:
+                continue
+            share = sorted((float(b[kit_before].mean()), float(b[kit_after].mean())))
+            if share[0] <= cfg.pale_share and share[1] >= cfg.bib_share:
+                out.append(Swap(int(track), KIT_CHANGE, tj, first_id + len(out), np.nan, np.nan))
+                last_cut = tj
+    return out
 
 
 def cut_swaps(table: TrackTable, swaps: list[Swap]) -> TrackTable:

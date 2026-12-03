@@ -344,6 +344,16 @@ def _carry_names(
     team_before = {p.player: p.team for p in previous}
     for player in sorted(ids & set(old.players)):  # carried over, or back on (--sub =ID)
         players[str(player)] = old.players[player]
+    # Back on after sitting out the previous video: their name is in an earlier one.
+    back = {i for _, _, i in args.sub if i is not None and i in ids and str(i) not in players}
+    earlier = day_sessions(prev.root.parent.name, prev.root.parent.parent)
+    for session in reversed(earlier[: earlier.index(prev)] if prev in earlier else []):
+        if not back or not session.names.is_file():
+            continue
+        named = load_names(session.names).players
+        for player in sorted(back & set(named)):
+            players[str(player)] = named[player]
+            back.discard(player)
     for c in carry_over(previous, out.team_model):
         before = team_before[c.player]
         if c.group >= 0 and before in old.teams:  # team numbers differ between videos

@@ -2,7 +2,7 @@ import numpy as np
 
 from pitch_eye.tracking.appearance import RowSamples
 from pitch_eye.tracking.identity import fit_identity
-from pitch_eye.tracking.swaps import cut_swaps, find_swaps
+from pitch_eye.tracking.swaps import KIT_CHANGE, cut_swaps, find_kit_jumps, find_swaps
 from pitch_eye.tracking.table import TrackTable
 
 FPS = 10.0
@@ -109,3 +109,23 @@ def test_jump_without_crops_is_cut_when_both_ends_say_two_people() -> None:
     rows = np.searchsorted(np.flatnonzero(table["track_id"] != 3), samples.rows[keep])
     alone_samples = RowSamples(rows, samples.descriptors[keep], np.ones(int(keep.sum())))
     assert find_swaps(alone, alone_samples, model, {1: 1, 2: 1}) == []
+
+
+def _kit_track(jump_m: float, sat_before: float, sat_after: float) -> TrackTable:
+    """One track: 6s at the goal line, then (at 6s) `jump_m` further on for 6s."""
+    before = _track(7, 0, 5.9, (1, 10), (1.5, 10))
+    after = _track(7, 6, 12, (1.5 + jump_m, 10), (2 + jump_m, 10))
+    before["torso_sat"] = np.full(len(before["time_s"]), sat_before)
+    after["torso_sat"] = np.full(len(after["time_s"]), sat_after)
+    return _table({k: np.concatenate([before[k], after[k]]) for k in before})
+
+
+def test_a_jump_from_a_keeper_to_a_bib_is_cut() -> None:
+    swaps = find_kit_jumps(_kit_track(10.0, 0.05, 0.8), first_id=100)
+    assert [(s.track_id, s.other_track, s.new_track_id) for s in swaps] == [(7, KIT_CHANGE, 100)]
+    assert abs(swaps[0].time_s - 6.0) < 0.2
+
+
+def test_no_cut_without_a_jump_or_without_a_kit_change() -> None:
+    assert find_kit_jumps(_kit_track(0.0, 0.05, 0.8), first_id=100) == []  # bib out of shadow
+    assert find_kit_jumps(_kit_track(10.0, 0.8, 0.8), first_id=100) == []  # same kit

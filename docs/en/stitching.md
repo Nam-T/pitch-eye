@@ -181,6 +181,8 @@ With no clear crops on one side (a crowd at the far line), a lasting jump is cut
 
 The cut goes at the largest foot jump, the rest becomes a new track, and the closed roster (6b) decides whose it is. On 20261117: one cut, the right one. Ids are renumbered when a path changes (a path keeps the id of the player most of it was): after this fix the two players' numbers swapped for the whole match, so the names file had to follow.
 
+A lasting jump between kits is cut too (`find_kit_jumps`), whatever the crops say: at least 3s on one side with at most 20% of the rows wearing a bib, and on the other at least 60%. Bib votes (section 2) do not cut "no bib" to "bib", because a bib in shadow reads as no bib for a moment; seconds of it right before a jump are not shadow. Fourth chapter of 20261117, 362s: a track stood 18s on the goal line as the navy goalkeeper (0.02-0.13 of the torso coloured), jumped 10m and followed a yellow player (0.6-0.9) for 50s; uncut, the yellow player's path could not take it (it overlapped their previous piece by 3s) and two yellow players were exchanged for the rest of the chapter.
+
 ## 6b. Closed roster: exactly the players on the pitch (`roster.py`, `--no-subs-before`)
 Stitching joins only when sure, so an unsure piece becomes a new id: on the 5:45 match of 20261117 that left 58 ids for 14 people. When no substitute came on before `--no-subs-before`, the number of people is known (6 bibs per team, 2 goalkeepers), and every piece seen before then is split into exactly that many players at once.
 
@@ -226,7 +228,7 @@ flowchart LR
 
 The time a viewer gives is approximate, and a player going off is often lost under the camera first, so a path may end / start anywhere within ±15s (`sub_window_s`): uncovered time counts from the given time, with no entry cost inside the window. Which player went off and which came on is left to the cover: their pieces stop linking (appearance, position) at that moment.
 
-A player who played earlier that day and comes back on keeps their id: `--sub 0@3:32=254` makes the path that starts at that substitution player 254, and `clean` copies the names of every id it shares with the previous video (not only those carried over), so the name and the day's totals follow.
+A player who played earlier that day and comes back on keeps their id: `--sub 0@3:32=254` makes the path that starts at that substitution player 254, and `clean` copies the names of every id it shares with the previous video (not only those carried over), and for a player back on after sitting out the previous video it takes the name from the latest earlier video of the day that has one, so the name and the day's totals follow.
 
 The fill step (section 7) holds a player only while the roster has them on: a player who went off is not held after their last sighting, one who came on not before their first.
 
@@ -262,6 +264,13 @@ Links only compare neighbouring pieces, so a path can drift from one player to a
 Joining two pieces labelled differently, starting a carried player's path (or a returning player's, `=ID`) on another player's piece, costs `mismatch_cost` (2.0, as much as a 40s gap).
 
 20261117, third chapter (8:52, `--sub 1@2:18.5 --sub 0@3:32.5=254`; an outsider without a bib who walked to the camera at 3:29-3:51 is dropped as a piece that fits no player). Without labels, two yellow players in red shorts, and two in white sleeves, crossed at 15s and 316s. With labels at a single 0.17 threshold for "someone new", two blurred pieces of the returning red player (0.18-0.19 from their own centre) were labelled new, their path broke, and from 315s they and a teammate were swapped. Right pieces were 0.04-0.20 from their player and at least 2.5x nearer than anyone else when over 0.12; the newcomer's pieces were 0.23-0.37 and at most 2.2x: the table above separates them. 659 track ids → 16 players, all checked on 12 crops each.
+
+#### Repairing whole paths (`_repair`)
+The cover compares neighbouring pieces only, so labels cannot stop a path that drifts through pieces without one: a 10s piece with too few crops, or a player who took a jacket off and no longer looks like the gallery. After the cover, every pair of paths of a group is tried for swaps: a stretch of one path (from one of its pieces to another, or to its end) trades places with the pieces of the other path over the same time, if both paths stay possible and their total cost drops. The cost is the links along each path plus `mismatch_cost` for every labelled piece on someone else's path, so the gallery now weighs on the whole path. The first piece of a path never moves (where its player was carried over or came on), and tails move only between paths that reach the same end.
+
+Also, a long piece (60+ rows) in a bib chain with at most 30% of its rows wearing a bib is put with the goalkeepers: stitching had joined the white goalkeeper's last 3 minutes to a red player's chain (0.14-0.22 coloured; bib pieces of that size were never under 0.50, keepers never over 0.24 on that day), and the roster gave them to the red player.
+
+20261117, fourth chapter (8:52, `--sub 0@4:14=4`: the red player who came back on in the third chapter goes off again, the one who went off in the second comes back). 686 track ids → 15 players. The three fixes above (kit jump, pale piece, repair) were each needed: without them the white goalkeeper was a red player from 326s, two yellow players were exchanged from 352s, and the yellow player who took a jacket off at 83s was 0.33-0.39 from everyone in the gallery. Checked on 12 crops per player.
 
 ## 7. Nobody vanishes from the map (`fill.py`)
 A player on the pitch cannot vanish, but the detector flickers: occlusion by teammates, running into the blind spot below the camera, motion blur during sprints. Left empty, every statistic (time on pitch, distance, heatmap, formation) would read it as "not playing". `clean` adds a row for each missing frame, with a `filled` column:
