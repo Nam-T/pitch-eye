@@ -127,6 +127,12 @@ def clean_tracks(
         table = merge_handovers(table, found)
         summaries = summarize_tracks(table, pitch)
         teams = {tid: teams[tid] for tid in summaries}
+    if handovers:
+        # An unsure id that got its player back now holds that player's clear frames:
+        # vote again. (Sample 20261117: 26 crowded frames reading the wrong bib took a
+        # red player's 54s back, stayed "unsure" and were stitched into a yellow player.)
+        unsure_now = [tid for tid, team in teams.items() if team == UNSURE_TEAM]
+        teams.update(vote_teams(table, team_model, unsure_now))
 
     if appearance is None:
         appearance = {}

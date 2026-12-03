@@ -522,6 +522,25 @@ def test_bib_washed_out_by_light_is_not_a_keeper() -> None:
     assert vote_teams(table, model, summaries)[11] == UNSURE_TEAM
 
 
+def test_pale_shirt_that_reads_yellow_now_and_then_is_not_a_bib() -> None:
+    """A white goalkeeper shirt under floodlights: pale in most frames (no vote), faintly
+    yellow in a few. Those few must not make it a yellow bib."""
+    from pitch_eye.tracking.split import vote_teams
+    from pitch_eye.tracking.teams import UNSURE_TEAM
+
+    table = _with_boxes(_scenario())
+    rows = _track(12, 0, 3, (2, 15), (3, 15), YELLOW)
+    rows["torso_sat"][:] = 0.15  # pale: neither a bib nor clearly colorless
+    rows["torso_sat"][::4] = 0.3  # a quarter of the frames turn yellow
+    pale = _with_boxes(_table(rows))
+    table = TrackTable({k: np.concatenate([table[k], pale[k]]) for k in table.columns})
+    summaries = summarize_tracks(table)
+    teams, model = classify_teams(summaries)
+    voted = vote_teams(table, model, summaries)
+    assert voted[12] == UNSURE_TEAM
+    assert voted[1] == teams[1] and voted[3] == teams[3]  # real bibs keep their team
+
+
 def test_unsure_track_takes_the_team_of_its_chain() -> None:
     from pitch_eye.tracking.teams import UNSURE_TEAM
 

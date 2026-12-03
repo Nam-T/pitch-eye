@@ -47,6 +47,10 @@ A track's team colour is trusted only from frames where the player is **standing
 
 Rule (`vote_teams`): a track's team is computed **only** from the kit votes of isolated frames (same kit labels as the tracker: team 0, team 1, no bib). < 5 votes, or the top kit has < 70% of the votes → `team = -3` (**unsure**); a "no bib" majority → `-1`.
 
+Two additions from the 20261117 match:
+- **Pale shirts.** A bib reads as a bib in most isolated frames (>= 87% for every player on both sample matches). A white goalkeeper shirt under the floodlights is pale (saturation ~0.15, which casts no vote) and turns faintly yellow in a few frames, which used to make it a "yellow" majority. If fewer than 50% of a track's isolated frames read as its top bib, it is **unsure** (`VoteConfig.min_bib_share_of_clear`).
+- **Re-vote after handovers.** An unsure id that gets its player back (section 3b) now holds that player's clear frames, so it is voted again. Otherwise 26 crowded frames that read the wrong bib took a red player's 54s back, stayed unsure and were stitched into a yellow player.
+
 Previously the team came from the median torso colour over the whole track. When a player ran through a glare zone the bib washed out, the median fell to "no bib", and the video drew a **white** box for a yellow/red player (in the sample video: red track 159, yellow track 272). With voting, every track >= 15s in the sample video has >= 94% of its votes for one kit; only the two goalkeepers are "no bib".
 
 An unsure track is **not forced into any team**. The stitching step may join it by position to a chain from either team, and that chain then **propagates** its team and ID back onto it. A chain never contains both bib colours: if within one stitching round red → unsure → yellow occurs, the second join is dropped. A track that cannot be joined to anything keeps -3; the video draws it in grey with the label `?<id>`, awaiting the naming step.

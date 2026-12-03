@@ -47,6 +47,10 @@ Màu đội của một track chỉ được tin từ các frame cầu thủ **�
 
 Luật (`vote_teams`): đội của track **chỉ** tính từ phiếu kit của các frame đứng riêng (cùng nhãn kit với tracker: đội 0, đội 1, không bib). < 5 phiếu, hoặc kit nhiều nhất < 70% phiếu → `team = -3` (**chưa chắc**); đa số "không bib" → `-1`.
 
+Hai điểm thêm từ trận 20261117:
+- **Áo nhạt màu.** Bib đọc ra màu bib ở phần lớn frame đứng riêng (>= 87% với mọi cầu thủ của cả hai trận mẫu). Áo trắng của thủ môn dưới đèn thì nhạt (độ bão hoà ~0.15, không bỏ phiếu) và chỉ ngả vàng ở vài frame, trước đây thành đa số "vàng". Nếu dưới 50% frame đứng riêng của track đọc ra bib nhiều phiếu nhất thì track là **chưa chắc** (`VoteConfig.min_bib_share_of_clear`).
+- **Bỏ phiếu lại sau khi trả ID gốc.** ID chưa chắc được nhận lại cầu thủ (mục 3b) giờ có các frame rõ của cầu thủ đó, nên được bỏ phiếu lại. Trước đây 26 frame chen nhau đọc nhầm bib đã nhận lại 54s của một cầu thủ đỏ, vẫn chưa chắc, rồi bị nối vào một cầu thủ vàng.
+
 Trước đây đội lấy từ trung vị màu thân áo của cả track. Cầu thủ chạy qua vùng đèn chói thì bib bạc màu, trung vị rơi xuống "không bib" và video vẽ khung **trắng** cho cầu thủ vàng/đỏ (ở video mẫu: track 159 đỏ, 272 vàng). Theo phiếu, mọi track >= 15s của video mẫu có >= 94% phiếu cho một kit; chỉ hai thủ môn là "không bib".
 
 Track chưa chắc **không bị ép vào đội nào**. Bước nối được phép nối nó theo vị trí với chuỗi của đội bất kỳ, rồi chuỗi đó **ghi ngược** đội và ID của mình cho nó. Một chuỗi không bao giờ chứa cả hai màu bib: nếu trong cùng một vòng nối mà đỏ → chưa chắc → vàng, thì mối nối thứ hai bị bỏ. Track không nối được vào đâu thì giữ -3, video vẽ màu xám kèm nhãn `?<id>`, chờ bước gán tên.

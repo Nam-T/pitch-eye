@@ -152,6 +152,12 @@ class VoteConfig:
     # inner shirts under bright light into "no bib" (white boxes).
     min_votes: int = 5
     min_share: float = 0.7
+    # A bib reads as a bib in most clear frames (>= 87% for every player on both sample
+    # matches). A white goalkeeper shirt under the floodlights is pale (saturation
+    # ~0.15) and turns faintly yellow in a few frames only: counting just the frames
+    # with a readable color made those few frames a "yellow" majority. When fewer than
+    # this share of the clear frames read as the bib, the track stays unsure.
+    min_bib_share_of_clear: float = 0.5
 
 
 def vote_teams(
@@ -172,14 +178,19 @@ def vote_teams(
     ids = table["track_id"].astype(np.int64)
     torso = np.column_stack([table["torso_sat"], table["torso_a"], table["torso_b"]])
     kits = detection_kits(torso, model, kit_cfg)
-    kits[contact_rows(table)] = UNKNOWN_KIT
+    contact = contact_rows(table)
+    kits[contact] = UNKNOWN_KIT
+    clear_rows = ~contact & ~np.isnan(torso).any(axis=1)
     out: dict[int, int] = {}
     for tid in tracks:
-        v = kits[ids == tid]
+        rows = ids == tid
+        v = kits[rows]
         counts = np.bincount(v[v != UNKNOWN_KIT], minlength=NO_BIB_KIT + 1)
         n = int(counts.sum())
         best = int(np.argmax(counts))
-        if n < cfg.min_votes or counts[best] < cfg.min_share * n:
+        clear = int((clear_rows & rows).sum())
+        pale = best != NO_BIB_KIT and counts[best] < cfg.min_bib_share_of_clear * clear
+        if n < cfg.min_votes or counts[best] < cfg.min_share * n or pale:
             out[tid] = UNSURE_TEAM
         else:
             out[tid] = NO_TEAM if best == NO_BIB_KIT else best
