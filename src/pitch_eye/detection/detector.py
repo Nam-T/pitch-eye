@@ -39,6 +39,7 @@ class PlayerDetector:
         imgsz: int = 1920,
         conf: float = 0.1,
         classes: Sequence[int] = (PERSON_CLASS,),
+        half: bool = False,
     ) -> None:
         if not weights.is_file():
             raise FileNotFoundError(f"YOLO weights not found: {weights}")
@@ -49,24 +50,36 @@ class PlayerDetector:
         self.imgsz = imgsz
         self.conf = conf
         self.classes = list(classes)
+        self.half = half
 
     def detect(self, image: BGRImage) -> Detections:
+        return self.detect_batch([image])[0]
+
+    def detect_batch(self, images: Sequence[BGRImage]) -> list[Detections]:
+        """Run YOLO on a batch of frames in a single forward pass."""
+        if not images:
+            return []
         results: list[Any] = list(
             self._model.predict(
-                image,
+                list(images),
                 imgsz=self.imgsz,
                 conf=self.conf,
                 classes=self.classes,
                 device=self.device,
+                half=self.half,
                 verbose=False,
             )
         )
-        boxes = results[0].boxes if results else None
-        if boxes is None or len(boxes) == 0:
-            return Detections.empty()
-        boxes = boxes.cpu().numpy()
-        return Detections.create(
-            xyxy=np.asarray(boxes.xyxy, dtype=np.float64),
-            confidence=np.asarray(boxes.conf, dtype=np.float64),
-            class_id=np.asarray(boxes.cls, dtype=np.int64),
-        )
+        return [_to_detections(res) for res in results]
+
+
+def _to_detections(result: Any) -> Detections:
+    boxes = result.boxes
+    if boxes is None or len(boxes) == 0:
+        return Detections.empty()
+    boxes = boxes.cpu().numpy()
+    return Detections.create(
+        xyxy=np.asarray(boxes.xyxy, dtype=np.float64),
+        confidence=np.asarray(boxes.conf, dtype=np.float64),
+        class_id=np.asarray(boxes.cls, dtype=np.int64),
+    )
