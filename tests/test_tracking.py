@@ -176,3 +176,97 @@ def test_keeper_track_survives_frames_read_as_a_bib() -> None:
         out = tracker.update(_dets([[200.0 + t, 100, 240 + t, 200]]), _torso(kit))
         ids.update(int(i) for i in out.tracks.track_id)
     assert len(ids) == 1
+
+
+def test_mask_roi_and_shift_detections() -> None:
+    from pitch_eye.tracking.pipeline import _mask_roi, _shift_detections
+
+    empty = np.zeros((200, 300), dtype=np.uint8)
+    assert _mask_roi(empty, 300, 200) is None
+
+    mask = np.zeros((1000, 2000), dtype=np.uint8)
+    mask[500:800, 400:1600] = 255
+    roi = _mask_roi(mask, 2000, 1000)
+    assert roi == (340, 380, 1660, 820)
+
+    dets = _dets([[10.0, 20.0, 30.0, 60.0]])
+    shifted = _shift_detections(dets, 340, 380)
+    np.testing.assert_allclose(shifted.xyxy, [[350.0, 400.0, 370.0, 440.0]])
+    assert len(_shift_detections(Detections.empty(), 10, 20)) == 0
+
+
+def test_prefetch_frames_propagates_errors() -> None:
+    from pitch_eye.ingest import Frame
+    from pitch_eye.tracking.pipeline import _prefetch_frames
+
+    def failing() -> list[Frame]:  # pragma: no cover
+        raise RuntimeError("boom")
+
+    def gen() -> object:
+        yield Frame(0, 0.0, np.zeros((10, 10, 3), dtype=np.uint8))
+        failing()
+
+    it = _prefetch_frames(gen(), maxsize=2)  # type: ignore[arg-type]
+    assert next(it).index == 0
+    with pytest.raises(RuntimeError, match="boom"):
+        next(it)
+
+
+def test_detect_video_batches_crops_roi_and_matches_full_frame(tmp_path: Path) -> None:
+    import cv2
+
+    from pitch_eye.calibration import Calibration, CameraModel, Observations, pitch_mask
+    from pitch_eye.tracking.pipeline import _mask_roi, detect_video
+
+    w, h = 640, 480
+    video = tmp_path / "clip.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter.fourcc(*"MJPG"), 10, (w, h))
+    assert writer.isOpened()
+    for _ in range(5):
+        writer.write(np.full((h, w, 3), 128, dtype=np.uint8))
+    writer.release()
+
+    # Map pitch (50x30m) to pixel rect [100..540] x [280..440] (top of frame is outside ROI).
+    world = np.array([[0, 30], [50, 30], [0, 0], [50, 0]], dtype=np.float64)
+    pixels = np.array([[100, 280], [540, 280], [100, 440], [540, 440]], dtype=np.float64)
+    shell = CameraModel(w, h, np.eye(3))
+    homography, _ = cv2.findHomography(world, shell.normalize(pixels), 0)
+    calib = Calibration(
+        CameraModel(w, h, np.asarray(homography, dtype=np.float64)),
+        PitchTemplate(50, 30, 3.6),
+        Observations(),
+        None,
+    )
+    roi = _mask_roi(pitch_mask(calib.model, calib.template, margin_m=1.5), w, h)
+    assert roi is not None
+    rx1, ry1, _, _ = roi
+
+    class FakeBatchDetector:
+        def __init__(self) -> None:
+            self.batch_sizes: list[int] = []
+            self.shapes: list[tuple[int, int]] = []
+
+        def detect(self, image: np.ndarray) -> Detections:
+            return self.detect_batch([image])[0]
+
+        def detect_batch(self, images: list[np.ndarray]) -> list[Detections]:
+            self.batch_sizes.append(len(images))
+            self.shapes.extend((img.shape[0], img.shape[1]) for img in images)
+            return [_dets([[250.0 - rx1, 320.0 - ry1, 290.0 - rx1, 380.0 - ry1]]) for _ in images]
+
+    # Use a single-frame fallback detector (no detect_batch) vs batch detector.
+    class FakeSingleDetector:
+        def detect(self, image: np.ndarray) -> Detections:
+            assert image.shape == (h, w, 3)
+            return _dets([[250.0, 320.0, 290.0, 380.0]])
+
+    batch_det = FakeBatchDetector()
+    c_full = detect_video(
+        video, calib, FakeSingleDetector(), batch_size=2, crop_roi=False, prefetch=0
+    )
+    c_fast = detect_video(video, calib, batch_det, batch_size=2, crop_roi=True, prefetch=2)
+
+    assert batch_det.batch_sizes == [2, 2, 1]
+    assert all(sh[0] < h for sh in batch_det.shapes)
+    assert len(c_fast) == len(c_full) == 5
+    np.testing.assert_allclose(c_fast.xyxy, c_full.xyxy)

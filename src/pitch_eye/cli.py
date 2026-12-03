@@ -212,13 +212,14 @@ def _cmd_detect(args: argparse.Namespace) -> int:
             "exactly where it did for that video"
         )
     calib = load_calibration(args.calibration)
-    detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf)
+    detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf, half=args.half)
     info = probe(args.video)
     end_s = args.end if args.end is not None else info.duration_s
     total = max(1, round((end_s - args.start) * info.fps / args.stride))
     print(
         f"Detecting {args.video.name} [{args.start:.0f}s-{end_s:.0f}s], ~{total} frames, "
-        f"imgsz {args.imgsz}, device {detector.device}"
+        f"imgsz {args.imgsz}, batch {args.batch_size}, device {detector.device}"
+        f"{' (fp16)' if args.half else ''}"
     )
     t0 = time.perf_counter()
 
@@ -238,6 +239,8 @@ def _cmd_detect(args: argparse.Namespace) -> int:
         start_s=args.start,
         end_s=args.end,
         stride=args.stride,
+        batch_size=args.batch_size,
+        crop_roi=not args.no_crop_roi,
         progress=progress,
     )
     cache.save(args.out)
@@ -675,6 +678,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p_det.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
     p_det.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
     p_det.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
+    p_det.add_argument("--batch-size", type=int, default=4, help="Frames per YOLO batch")
+    p_det.add_argument("--half", action="store_true", help="Run YOLO in FP16 half precision")
+    p_det.add_argument(
+        "--no-crop-roi",
+        action="store_true",
+        help="Run YOLO on the full frame instead of cropping to the pitch mask ROI",
+    )
     p_det.set_defaults(func=_cmd_detect)
 
     p_trk = sub.add_parser(
