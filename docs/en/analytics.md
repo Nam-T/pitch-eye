@@ -37,6 +37,21 @@ flowchart LR
 | `report.html` | everything in one page, **kept locally only** (real people's data, never published) |
 | `ranking.pdf` | one A4 page: ranking by distance, and by high-speed distance (>= 19.8 km/h, with number of runs and top speed). Every table includes minutes played (min:sec), so a substitute's few seconds are not read as a poor performance. Requires a TrueType font with Vietnamese glyphs (Arial / DejaVu Sans, see `pdf.py`) |
 
+## Day totals (`pitch-eye day`, `day.py`)
+A day can hold several videos (`outputs/<date>/<video>/`): GoPro chapters of one recording and separate recordings. Once a day has two cleaned videos, every `analyze` also writes the day's totals to `outputs/<date>/analysis/` (same files: `players.csv`, `report.html`, `ranking.pdf`, heatmaps); `uv run pitch-eye day 20261117` writes them on demand.
+
+```mermaid
+flowchart LR
+  A[GX013494 tracks_clean + names] --> C[one table on one clock<br/>1s gap between videos]
+  B[GX023494 tracks_clean + names] --> C
+  C --> D[analyze: same metrics] --> E[outputs/date/analysis]
+```
+
+- Videos are in playing order: GoPro files by recording, then chapter (GX013494, GX023494, GX013495); others after them by name.
+- One person, one row: the same name in several videos, or an id carried over from the previous chapter (`clean` records `carried_from`). An unnamed id of an unrelated video stays separate (it gets a fresh id if the number is taken): ids of different recordings mean nothing together.
+- Teams are numbered as in the first video, matched by bib colour.
+- Distance and minutes are sums over the videos, top speed the best of them; nothing runs across the gap between two videos. 20261117: totals equal the sum of the two videos for all 16 players.
+
 ## Metrics (`stats.py`)
 - **Time on the pitch**: sum of consecutive steps (rows at most 0.2s apart). Filled frames (`filled` > 0) count: the player is still playing.
 - **Distance**: length of the smoothed path. The part covered during frames without a detection is reported separately (`inferred_distance_m`). An inferred path is shorter than the real one, so distance is **under**-counted, never over-counted.

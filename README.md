@@ -35,6 +35,7 @@ uv run pitch-eye track                                       # team-aware tracki
 uv run pitch-eye clean                                       # join fragments into players, see docs/en/stitching.md
 uv run pitch-eye render                                      # draw the results on the video
 uv run pitch-eye analyze                                     # distance, speed, heatmaps, PDF ranking
+uv run pitch-eye day 20261117                                # day totals over its videos (also after analyze)
 uv run pitch-eye sessions                                    # processed videos and the steps already run
 ```
 

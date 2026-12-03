@@ -37,6 +37,21 @@ flowchart LR
 | `report.html` | gom tất cả, **chỉ lưu trên máy** (dữ liệu người thật, không publish) |
 | `ranking.pdf` | một trang A4: xếp hạng theo quãng đường, và theo quãng đường chạy tốc độ cao (>= 19.8 km/h, kèm số pha và tốc độ max). Bảng nào cũng có phút thi đấu (phút:giây), để người vào thay vài giây không bị đọc là đá kém. Cần font TrueType có dấu tiếng Việt (Arial / DejaVu Sans, xem `pdf.py`) |
 
+## Tổng hợp theo ngày (`pitch-eye day`, `day.py`)
+Một ngày có thể có nhiều video (`outputs/<ngày>/<video>/`): các chương GoPro của một lần quay và các lần quay riêng. Khi ngày đó có từ hai video đã clean, mỗi lần `analyze` cũng ghi tổng của cả ngày vào `outputs/<ngày>/analysis/` (cùng các file: `players.csv`, `report.html`, `ranking.pdf`, heatmap); `uv run pitch-eye day 20261117` để ghi khi cần.
+
+```mermaid
+flowchart LR
+  A[GX013494 tracks_clean + tên] --> C[một bảng trên một đồng hồ<br/>cách nhau 1s giữa hai video]
+  B[GX023494 tracks_clean + tên] --> C
+  C --> D[analyze: cùng các số đo] --> E[outputs/ngày/analysis]
+```
+
+- Video xếp theo thứ tự đá: file GoPro theo lần quay rồi chương (GX013494, GX023494, GX013495); file khác xếp sau theo tên.
+- Một người một dòng: cùng tên ở nhiều video, hoặc ID được mang sang từ chương trước (`clean` ghi `carried_from`). ID chưa có tên của một video không liên quan thì để riêng (số bị trùng thì nhận ID mới): ID của các lần quay khác nhau không liên quan gì nhau.
+- Đội đánh số theo video đầu tiên, ghép theo màu bib.
+- Quãng đường và số phút là tổng các video, tốc độ max là lớn nhất trong các video; không có gì chạy qua khoảng giữa hai video. 20261117: tổng bằng đúng hai video cộng lại cho cả 16 người.
+
 ## Các số đo (`stats.py`)
 - **Thời gian trên sân**: tổng các bước liên tục (hai hàng cách nhau <= 0.2s). Tính cả frame được điền (`filled` > 0): người đó vẫn đang đá.
 - **Quãng đường**: tổng độ dài đường đi đã làm mượt. Phần đi qua frame không detect được ghi riêng (`inferred_distance_m`). Đường suy ra ngắn hơn đường thật, nên quãng đường bị tính **thiếu** chứ không thừa.

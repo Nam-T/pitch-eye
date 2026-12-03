@@ -35,7 +35,9 @@ from pitch_eye.session import (
     Session,
     SessionError,
     current_session,
+    day_sessions,
     list_sessions,
+    parse_day,
     previous_chapter,
     resolve_session,
 )
@@ -410,6 +412,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         "stray_rows_dropped": out.stray_rows,
         "filled_rows": out.filled_rows,
         "max_on_pitch": {str(k): v for k, v in crowd.items()},
+        # Players (and their ids) carried over from this session: `pitch-eye day` uses it.
+        "carried_from": prev_session.name if prev_session is not None and previous else None,
         "stitch_config": dataclasses.asdict(cfg),
     }
     meta_path = args.out.with_suffix(".meta.json")
@@ -507,7 +511,84 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             f"{s.meters_per_minute:6.0f} {s.top_speed_kmh:9.1f} {s.detected_share:5.0%}"
         )
     print(f"Open {args.out / 'report.html'} and {pdf_path}")
+    session_root: Path | None = getattr(args, "session_root", None)
+    if session_root is not None:
+        day = Session(session_root).day
+        if sum(s.tracks_clean.is_file() for s in day_sessions(day)) > 1:
+            print(f"Day {day}: totals over its videos ...")
+            _write_day(day)
     return 0
+
+
+def _cmd_day(args: argparse.Namespace) -> int:
+    day = args.day
+    if day is None:
+        current = current_session()
+        if current is None:
+            raise SessionError("No current session: pass the day (YYYYMMDD)")
+        day = current.split("/")[0]
+    _write_day(parse_day(day))
+    return 0
+
+
+def _write_day(day: str) -> None:
+    """Totals of every cleaned video of a day -> outputs/<day>/analysis."""
+    from pitch_eye.analytics.day import DayPart, combine_day
+    from pitch_eye.analytics.names import Names, load_names
+    from pitch_eye.analytics.pdf import mmss, write_ranking_pdf
+    from pitch_eye.analytics.report import TeamInfo, analyze
+    from pitch_eye.tracking.table import TrackTable
+
+    sessions = [s for s in day_sessions(day) if s.tracks_clean.is_file()]
+    if not sessions:
+        raise SessionError(f"No cleaned video on {day}: run 'pitch-eye clean' first")
+    parts: list[DayPart] = []
+    for s in sessions:
+        meta = _clean_meta(s.tracks_clean)
+        parts.append(
+            DayPart(
+                name=s.name,
+                table=TrackTable.read_csv(s.tracks_clean),
+                names=load_names(s.names) if s.names.is_file() else Names(),
+                team_colors={int(t["team"]): str(t["color"]) for t in meta["teams"]},
+                carried_from=meta.get("carried_from"),
+            )
+        )
+    combined = combine_day(parts)
+    first = sessions[0]
+    template = (
+        load_calibration(first.calibration).template
+        if first.calibration.is_file()
+        else DEFAULT_PITCH
+    )
+    meta = _clean_meta(first.tracks_clean)
+    colors = _team_colors(meta)
+    teams = {
+        int(t["team"]): TeamInfo(f"{t['color']} bib", colors[int(t["team"])]) for t in meta["teams"]
+    }
+    out = sessions[0].root.parent / "analysis"
+    result = analyze(combined.table, template, teams, out, names=combined.names)
+    pdf_path = out / "ranking.pdf"
+    lengths = zip(sessions, combined.seconds, strict=True)
+    videos = ", ".join(f"{s.root.name} ({mmss(length)})" for s, length in lengths)
+    write_ranking_pdf(
+        pdf_path,
+        result.players,
+        combined.names,
+        {t: info.name for t, info in teams.items()},
+        colors,
+        title=f"Thống kê ngày {day[6:]}/{day[4:6]}/{day[:4]}",
+        subtitle=f"{len(sessions)} video, tổng {mmss(sum(combined.seconds))}: {videos}",
+    )
+    print(f"Day {day}: {len(sessions)} videos, {len(result.players)} players")
+    print("player".rjust(16), " team  min  dist m  m/min  max km/h")
+    for st in result.players:
+        name = combined.names.player(st.player, st.team)[:16]
+        print(
+            f"{name:>16} {st.team:5d} {st.time_on_pitch_s / 60:4.1f} {st.distance_m:7.0f} "
+            f"{st.meters_per_minute:6.0f} {st.top_speed_kmh:9.1f}"
+        )
+    print(f"Open {out / 'report.html'} and {pdf_path}")
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
@@ -685,6 +766,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_ana.set_defaults(func=_cmd_analyze)
 
+    p_day = sub.add_parser(
+        "day",
+        help="Totals of every cleaned video of a day -> outputs/<day>/analysis "
+        "(also run by 'analyze' once a day has two videos)",
+    )
+    p_day.add_argument("day", nargs="?", help="YYYYMMDD (default: the current session's day)")
+    p_day.set_defaults(func=_cmd_day)
+
     p_ses = sub.add_parser("sessions", help="List the videos' output folders and their steps")
     p_ses.set_defaults(func=_cmd_sessions)
     return parser
@@ -737,7 +826,7 @@ def _apply_session(args: argparse.Namespace) -> None:
             setattr(args, arg, getattr(session, attr))
     if args.command == "render" and args.video is None:
         raise SessionError(f"No video recorded for session {session.name}: pass the video path")
-    if args.command == "clean":
+    if args.command in ("clean", "analyze"):
         args.session_root = session.root
 
 

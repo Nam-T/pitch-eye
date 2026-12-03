@@ -130,6 +130,22 @@ def previous_chapter(session: Session) -> Session | None:
     return Session(prev) if prev.is_dir() else None
 
 
+def day_sessions(day: str, outputs: Path = OUTPUTS) -> list[Session]:
+    """Sessions of a day in playing order: GoPro files by recording then chapter
+    (GX013494, GX023494, GX013495), others by name after them."""
+
+    def order(session: Session) -> tuple[int, int, int, str]:
+        match = _GOPRO_CHAPTER.match(session.root.name)
+        if match is None:
+            return (1, 0, 0, session.root.name)
+        return (0, int(match.group(3)), int(match.group(2)), session.root.name)
+
+    root = outputs / parse_day(day)
+    if not root.is_dir():
+        return []
+    return sorted((Session(d) for d in root.iterdir() if d.is_dir()), key=order)
+
+
 def video_name(video: Path) -> str:
     name = _UNSAFE.sub("_", video.stem).strip("._")
     if not name:

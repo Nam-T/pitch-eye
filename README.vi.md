@@ -35,6 +35,7 @@ uv run pitch-eye track                                       # track theo đội
 uv run pitch-eye clean                                       # nối thành từng cầu thủ, xem docs/vi/stitching.md
 uv run pitch-eye render                                      # vẽ kết quả lên video
 uv run pitch-eye analyze                                     # quãng đường, tốc độ, heatmap, PDF xếp hạng
+uv run pitch-eye day 20261117                                # tổng hợp cả ngày qua các video (cũng tự chạy sau analyze)
 uv run pitch-eye sessions                                    # các video đã xử lý và bước đã chạy
 ```
 

@@ -10,6 +10,7 @@ from pitch_eye.session import (
     Session,
     SessionError,
     current_session,
+    day_sessions,
     list_sessions,
     parse_day,
     previous_chapter,
@@ -128,3 +129,11 @@ def test_previous_gopro_chapter_of_the_same_day(tmp_path: Path) -> None:
     assert prev is not None and prev.root.name == "GX013494"
     assert previous_chapter(Session(day / "GX013494")) is None
     assert previous_chapter(Session(day / "GX053494")) is None  # no GX04 session
+
+
+def test_day_sessions_in_playing_order(tmp_path: Path) -> None:
+    day = tmp_path / "20261117"
+    for name in ("GX013495", "GX023494", "clip", "GX013494"):
+        (day / name).mkdir(parents=True)
+    names = [s.root.name for s in day_sessions("20261117", tmp_path)]
+    assert names == ["GX013494", "GX023494", "GX013495", "clip"]
