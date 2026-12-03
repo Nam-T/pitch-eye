@@ -144,5 +144,5 @@ def pitch_mask(model: CameraModel, template: PitchTemplate, *, margin_m: float =
             & (world[:, 1] <= template.width_m + m)
         )
     coarse = np.where(inside.reshape(gy.shape), 255, 0).astype(np.uint8)
-    mask: BGRImage = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_NEAREST)
+    mask: BGRImage = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_NEAREST).astype(np.uint8)
     return mask
