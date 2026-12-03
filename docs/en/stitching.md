@@ -170,6 +170,33 @@ Sample video (`--no-subs-before 123`): fragment 422 (115.6–122.7s) can only be
 
 Sample video: 67 segments checked, **none identified as someone else**. This is a check independent of the stitching step, and it confirms the chains. Without `--no-subs-before`, fragment 422 is most similar to player 13 (distance 0.16) but the ratio is only 1.39 < 1.6, so it stays separate. `.meta.json` records every split/reclaim under `identifications`.
 
+## 6b. Closed roster: exactly the players on the pitch (`roster.py`, `--no-subs-before`)
+Stitching joins only when sure, so an unsure piece becomes a new id: on the 5:45 match of 20261117 that left 58 ids for 14 people. When no substitute came on before `--no-subs-before`, the number of people is known (6 bibs per team, 2 goalkeepers), and every piece seen before then is split into exactly that many players at once.
+
+```mermaid
+flowchart LR
+  A[pieces after stitching + gallery] --> B[groups: team 0 x6, team 1 x6, goalkeepers x2<br/>pale unsure pieces join the goalkeepers]
+  B --> C[cost of piece b following piece a<br/>uncovered time + speed needed + appearance]
+  C --> D[Hungarian: K paths cover the pieces<br/>a piece may point to itself: dropped]
+  D --> E[exactly K ids per group]
+```
+
+Per group it is a minimum-cost path cover with exactly K paths, solved as one assignment problem (`scipy.optimize.linear_sum_assignment`, < 1s for hundreds of pieces):
+
+| Cost | Value | Why |
+|---|---|---|
+| time a player is not covered | 0.05 / s | dropping a piece costs its length, so long pieces are kept |
+| a player first seen after the start / last seen before the end (> 2s) | 1.0 | nobody comes on or goes off: without it, two pieces of one player cost the same in two free places as joined |
+| a player never seen | uncovered time + 2.0 | worse than entering and leaving |
+| speed needed across a gap | 0.2 x distance / reach | reach = 8 m/s x (gap + 0.6s) + 3m; beyond it: impossible |
+| appearance | distance in the identity space (section 6) | a piece with < 20 crops is seen through its whole chain; unknown: 0.15 |
+
+- Ends are the median position over the first / last 0.3s: the first and last box of a track are often cut, which moved an end by up to 4m and made a 45s piece "unreachable".
+- Two pieces of one player may overlap by up to 1s (the tracker briefly had two boxes); the frames both cover keep the more confident box (`one_box_per_player`). With no overlap allowed, a 38s piece was dropped for overlapping 0.1s.
+- A piece that fits no player is **dropped**, not given a new id. On 20261117: 24 pieces, 124s, the long ones people walking along the far line (y ≈ 30.7m, no bib).
+
+20261117 (5:45, no substitution): 58 ids → 14 players (6 + 6 + 2) + 3 short unsure boxes, never more than 6 per team on the map; checked by eye on 14 crops per player spread over the match.
+
 ## 7. Nobody vanishes from the map (`fill.py`)
 A player on the pitch cannot vanish, but the detector flickers: occlusion by teammates, running into the blind spot below the camera, motion blur during sprints. Left empty, every statistic (time on pitch, distance, heatmap, formation) would read it as "not playing". `clean` adds a row for each missing frame, with a `filled` column:
 

@@ -170,6 +170,33 @@ Video mẫu (`--no-subs-before 123`): mảnh 422 (115.6–122.7s) chỉ có th�
 
 Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Không có `--no-subs-before`, mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
 
+## 6b. Danh sách đóng: đúng số người trên sân (`roster.py`, `--no-subs-before`)
+Bước nối chỉ nối khi chắc, nên mảnh chưa chắc thành ID mới: trận 5:45 ngày 20261117 còn 58 ID cho 14 người. Khi không ai vào thay trước `--no-subs-before`, số người đã biết (6 bib mỗi đội, 2 thủ môn), và mọi mảnh thấy trước mốc đó được chia cùng lúc thành đúng chừng ấy người.
+
+```mermaid
+flowchart LR
+  A[các mảnh sau nối + kho ảnh] --> B[nhóm: đội 0 x6, đội 1 x6, thủ môn x2<br/>mảnh chưa chắc áo nhạt vào nhóm thủ môn]
+  B --> C[chi phí để mảnh b đi sau mảnh a<br/>thời gian không phủ + tốc độ cần + ngoại hình]
+  C --> D[Hungarian: K đường đi phủ các mảnh<br/>mảnh có thể trỏ về chính nó: bị bỏ]
+  D --> E[đúng K ID mỗi nhóm]
+```
+
+Mỗi nhóm là bài toán phủ đường đi chi phí nhỏ nhất với đúng K đường, giải một lần bằng bài toán gán (`scipy.optimize.linear_sum_assignment`, < 1s với vài trăm mảnh):
+
+| Chi phí | Giá trị | Lý do |
+|---|---|---|
+| thời gian một cầu thủ không được phủ | 0.05 / s | bỏ một mảnh mất đúng độ dài của nó, nên mảnh dài được giữ |
+| cầu thủ thấy lần đầu sau đầu trận / lần cuối trước cuối trận (> 2s) | 1.0 | không ai vào hay ra: thiếu khoản này thì hai mảnh của một người đặt ở hai chỗ trống tốn bằng nối lại |
+| cầu thủ không bao giờ thấy | thời gian không phủ + 2.0 | tệ hơn vào rồi ra |
+| tốc độ cần qua khoảng mất hình | 0.2 x quãng đường / tầm với | tầm với = 8 m/s x (khoảng + 0.6s) + 3m; xa hơn: không thể |
+| ngoại hình | khoảng cách trong không gian nhận diện (mục 6) | mảnh < 20 crop thì nhìn qua cả chuỗi của nó; không biết: 0.15 |
+
+- Hai đầu mảnh là trung vị vị trí trong 0.3s đầu / cuối: box đầu và cuối của track hay bị cắt, từng làm lệch một đầu tới 4m và khiến mảnh 45s "không với tới".
+- Hai mảnh của một người được chồng nhau tối đa 1s (tracker tạm có hai box); frame cả hai cùng có thì giữ box tin cậy hơn (`one_box_per_player`). Không cho chồng thì một mảnh 38s bị bỏ vì chồng 0.1s.
+- Mảnh không hợp với người nào thì **bị bỏ**, không thành ID mới. Ở 20261117: 24 mảnh, 124s, các mảnh dài là người đi dọc biên xa (y ≈ 30.7m, không bib).
+
+20261117 (5:45, không thay người): 58 ID → 14 cầu thủ (6 + 6 + 2) + 3 box chưa chắc ngắn, không lúc nào quá 6 người một đội trên bản đồ; đã kiểm tra bằng mắt 14 crop mỗi người rải khắp trận.
+
 ## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
 Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:
 

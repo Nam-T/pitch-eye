@@ -28,6 +28,12 @@ from pitch_eye.tracking.identity import (
     IdentityConfig,
     refine_with_gallery,
 )
+from pitch_eye.tracking.roster import (
+    RosterConfig,
+    RosterResult,
+    assign_roster,
+    one_box_per_player,
+)
 from pitch_eye.tracking.smooth import smooth_tracks
 from pitch_eye.tracking.split import (
     Split,
@@ -60,6 +66,7 @@ class CleanResult:
     revivals: int = 0  # tracks cut where they were lost and revived
     identifications: list[Identification] = field(default_factory=list)
     filled_rows: int = 0  # rows added for players on the pitch but not detected
+    roster: RosterResult | None = None  # closed roster (no substitute before a time)
 
 
 def clean_tracks(
@@ -156,6 +163,25 @@ def clean_tracks(
                 f"{ident.ratio:.1f}x nearer than the next)"
             )
 
+    roster: RosterResult | None = None
+    if identity is not None and identity.no_new_players_before_s is not None:
+        roster = assign_roster(
+            result,
+            summaries,
+            table,
+            samples,
+            RosterConfig(until_s=identity.no_new_players_before_s),
+        )
+        result = roster.result
+        for track, (old, new) in sorted(roster.moved.items()):
+            log(f"  roster: track {track} moved from player {old} to player {new}")
+        if roster.dropped:
+            lost = sum(summaries[t].duration_s for t in roster.dropped)
+            log(
+                f"  roster: {len(roster.dropped)} pieces ({lost:.0f}s) fit no player on the "
+                f"pitch, dropped: {roster.dropped}"
+            )
+
     ids = table["track_id"].astype(np.int64)
     kept = table.filter(np.isin(ids, list(result.player_track)))
     kept_ids = kept["track_id"].astype(np.int64)
@@ -164,6 +190,10 @@ def clean_tracks(
         team=np.array([result.team[int(p)] for p in player], dtype=np.float64),
         player_track=player.astype(np.float64),
     )
+    if roster is not None:
+        kept, doubled = one_box_per_player(kept)
+        if doubled:
+            log(f"  roster: {doubled} rows where two pieces of one player overlapped, kept one")
     filled_rows = 0
     if fill:
         on_pitch_until = identity.no_new_players_before_s if identity is not None else None
@@ -190,4 +220,5 @@ def clean_tracks(
         revivals=revivals,
         identifications=identifications,
         filled_rows=filled_rows,
+        roster=roster,
     )

@@ -1,0 +1,119 @@
+import numpy as np
+
+from pitch_eye.tracking.appearance import RowSamples
+from pitch_eye.tracking.roster import RosterConfig, assign_roster, one_box_per_player
+from pitch_eye.tracking.stitch import StitchResult
+from pitch_eye.tracking.table import TrackTable, summarize_tracks
+from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
+
+FPS = 10.0
+N_DIMS = 64
+
+
+def _track(
+    tid: int, t0: float, t1: float, start: tuple[float, float], end: tuple[float, float]
+) -> dict[str, np.ndarray]:
+    t = np.arange(t0, t1 + 1e-9, 1 / FPS)
+    frac = np.linspace(0, 1, len(t))
+    return {
+        "frame": np.round(t * FPS),
+        "time_s": t,
+        "track_id": np.full(len(t), tid, dtype=float),
+        "confidence": np.full(len(t), 0.9),
+        "x_m": start[0] + frac * (end[0] - start[0]),
+        "y_m": start[1] + frac * (end[1] - start[1]),
+        "torso_sat": np.full(len(t), 0.7),
+        "torso_a": np.full(len(t), -15.0),
+        "torso_b": np.full(len(t), 55.0),
+    }
+
+
+def _table(*tracks: dict[str, np.ndarray]) -> TrackTable:
+    return TrackTable({k: np.concatenate([t[k] for t in tracks]) for k in tracks[0]})
+
+
+def _each_alone(table: TrackTable, team: int = 1) -> StitchResult:
+    ids = sorted({int(t) for t in table["track_id"]})
+    return StitchResult({t: t for t in ids}, {t: team for t in ids}, [], [], [])
+
+
+def _players(result: StitchResult) -> list[list[int]]:
+    chains: dict[int, list[int]] = {}
+    for t, p in result.player_track.items():
+        chains.setdefault(p, []).append(t)
+    return sorted(sorted(c) for c in chains.values())
+
+
+def test_pieces_split_into_exactly_the_players_on_the_pitch() -> None:
+    table = _table(
+        _track(1, 0, 20, (10, 10), (15, 10)),  # player A ...
+        _track(2, 22, 60, (16, 10), (20, 12)),  # ... lost for 2s, then back
+        _track(3, 0, 35, (30, 20), (32, 20)),  # player B ...
+        _track(4, 40, 60, (33, 21), (35, 20)),  # ... and back after 5s
+        _track(5, 10, 18, (25, 15), (26, 15)),  # a box while A and B are both seen
+    )
+    summaries = summarize_tracks(table)
+    out = assign_roster(_each_alone(table), summaries, table, None, RosterConfig(60.0, 2))
+    assert _players(out.result) == [[1, 2], [3, 4]]
+    assert out.dropped == [5]  # fits no player: both were on the map then
+    assert set(out.result.team.values()) == {1}
+
+
+def test_a_piece_too_far_to_reach_is_not_joined() -> None:
+    table = _table(
+        _track(1, 0, 20, (2, 10), (3, 10)),
+        _track(2, 21, 40, (45, 10), (46, 10)),  # 42m in 1s: someone else
+    )
+    summaries = summarize_tracks(table)
+    out = assign_roster(_each_alone(table), summaries, table, None, RosterConfig(40.0, 2))
+    assert _players(out.result) == [[1], [2]]
+
+
+def test_appearance_decides_between_two_reachable_players() -> None:
+    rng = np.random.default_rng(0)
+    table = _table(
+        _track(1, 0, 40, (20, 10), (24, 15)),  # A
+        _track(2, 0, 40, (22, 16), (24, 17)),  # B, beside A
+        _track(3, 43, 60, (25, 16), (26, 16)),  # one of them, back after 3s
+        _track(4, 43, 60, (23, 13), (22, 12)),  # the other
+    )
+    looks = {1: 3, 2: 30, 3: 30, 4: 3}  # 3 looks like B, 4 like A
+    tids = table["track_id"].astype(int)
+    rows = np.arange(len(table))
+    desc = rng.random((len(rows), N_DIMS)) * 0.3
+    desc[rows, [looks[int(t)] for t in tids]] += 2.0
+    desc /= desc.sum(axis=1, keepdims=True)
+    samples = RowSamples(rows, desc, np.ones(len(rows)))
+    summaries = summarize_tracks(table)
+    cfg = RosterConfig(60.0, 2, min_gallery_s=30.0)
+    out = assign_roster(_each_alone(table), summaries, table, samples, cfg)
+    assert _players(out.result) == [[1, 4], [2, 3]]
+
+
+def test_pale_unsure_pieces_compete_for_a_goalkeeper_place() -> None:
+    keeper = _track(1, 0, 30, (2, 15), (3, 15))
+    pale = _track(2, 31, 60, (3, 15), (2, 14))
+    pale["torso_sat"][:] = 0.1  # a white shirt: never read as a bib
+    other = _track(3, 0, 60, (48, 15), (47, 15))  # the goalkeeper at the other end
+    keeper["torso_sat"][:] = 0.0
+    other["torso_sat"][:] = 0.0
+    table = _table(keeper, pale, other)
+    summaries = summarize_tracks(table)
+    result = StitchResult({1: 1, 2: 2, 3: 3}, {1: NO_TEAM, 2: UNSURE_TEAM, 3: NO_TEAM}, [], [], [])
+    out = assign_roster(result, summaries, table, None, RosterConfig(60.0, 6, no_bib_size=2))
+    assert _players(out.result) == [[1, 2], [3]]
+    assert out.result.team[1] == NO_TEAM
+
+
+def test_one_box_per_player_keeps_the_more_confident_row() -> None:
+    a = _track(1, 0, 1, (10, 10), (10, 10))
+    b = _track(2, 0.5, 2, (10, 10), (11, 10))
+    b["confidence"][:] = 0.95
+    table = _table(a, b)
+    table = table.with_columns(player_track=np.full(len(table), 7.0))
+    kept, removed = one_box_per_player(table)
+    assert removed == 6  # frames 5..10 were in both
+    frames = kept["frame"]
+    assert len(np.unique(frames)) == len(frames)
+    shared = (frames >= 5) & (frames <= 10)
+    assert (kept["track_id"][shared] == 2).all()

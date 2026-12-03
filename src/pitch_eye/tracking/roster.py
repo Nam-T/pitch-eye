@@ -1,0 +1,303 @@
+"""Closed roster: when nobody comes on, every fragment is one of the players on the pitch.
+
+Stitching joins two pieces only when it is sure, and an unsure fragment becomes a new id:
+on a long, crowded match that leaves dozens of ids for 14 people. When the match says no
+substitute came on before `until_s`, the number of people is known (6 bibs per team and
+two goalkeepers), so the question changes from "are these two the same?" to "how do all
+these pieces split into exactly K people?", which can be answered for all pieces at once.
+
+Per group (team 0, team 1, goalkeepers) the pieces are nodes on a time line, and the K
+players are K paths through them: a minimum-cost path cover, solved exactly as one
+assignment problem (Hungarian). Every node gets one predecessor (a piece of the same
+player that ended before it started, or the start of the match) and one successor (the
+next piece, or the end); a node may instead point to itself, which drops it. The cost:
+
+- time a player is not covered (`gap_rate` per second): so a long piece is worth keeping,
+  and dropping a piece costs its length;
+- running speed needed across a gap, relative to `max_speed_mps` (beyond it: impossible);
+- appearance: distance between the pieces in the identity space learned from the match
+  (`identity.fit_identity`), each piece seen through its own crops or, if it has too
+  few, through the whole chain stitching put it in.
+
+Pieces that fit no path (a box around two people, someone standing at the line next to
+a player) are dropped rather than given a new id.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+from pitch_eye.detection.detections import FloatArray
+from pitch_eye.tracking.appearance import RowSamples
+from pitch_eye.tracking.identity import IdentityModel, fit_identity
+from pitch_eye.tracking.stitch import StitchResult
+from pitch_eye.tracking.table import TrackSummary, TrackTable
+from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, UNSURE_TEAM
+
+_FORBIDDEN = 1e6
+
+
+@dataclass(frozen=True, slots=True)
+class RosterConfig:
+    until_s: float  # no substitute came on before this time
+    team_size: int = 6  # bib players per team on the pitch
+    no_bib_size: int = 2  # goalkeepers (no bib)
+    gap_rate: float = 0.05  # cost per second a player is not covered
+    # Nobody comes on or goes off: a player first seen later than the start, or last
+    # seen before the end, was just not detected. Without this, two pieces of one
+    # player cost the same in two free places as joined, and joining loses on looks.
+    entry_cost: float = 1.0
+    grace_s: float = 2.0
+    max_speed_mps: float = 8.0
+    slack_m: float = 3.0
+    speed_weight: float = 0.2  # x (speed needed / max speed)
+    appearance_weight: float = 1.0  # x distance in the identity space
+    unknown_appearance: float = 0.15  # a piece with too few crops: a typical distance
+    min_own_crops: int = 20  # below this a piece is seen through its whole chain
+    min_chain_crops: int = 6
+    min_gallery_s: float = 30.0  # chains this long train the identity space
+    # The first and last box of a track are often cut (entering the frame, half hidden),
+    # which moved an end by up to 4m on sample 20261117: ends are the median position
+    # over this long, and the reach allows for the time that spans.
+    end_window_s: float = 0.3
+    # Two pieces of one player overlap when the tracker briefly had two boxes on them
+    # (sample 20261117: up to 0.7s; a 38s piece was dropped for overlapping 0.1s). The
+    # frames both cover keep the more confident box (`one_box_per_player`).
+    max_overlap_s: float = 1.0
+    # A white goalkeeper shirt reads "unsure" (pale, see split.VoteConfig); an unsure
+    # chain this colourless competes for a goalkeeper place.
+    max_pale_colored_fraction: float = 0.5
+
+
+@dataclass(frozen=True, slots=True)
+class RosterResult:
+    result: StitchResult
+    moved: dict[int, tuple[int, int]]  # track -> (old player, new player)
+    dropped: list[int]  # tracks that fit no player
+    groups: dict[int, int]  # group (team) -> number of pieces it solved
+
+
+@dataclass(frozen=True, slots=True)
+class _Node:
+    track: int
+    start_s: float
+    end_s: float
+    first_xy: FloatArray
+    last_xy: FloatArray
+    embedding: FloatArray | None
+
+
+def assign_roster(
+    result: StitchResult,
+    summaries: dict[int, TrackSummary],
+    table: TrackTable,
+    samples: RowSamples | None,
+    cfg: RosterConfig,
+) -> RosterResult:
+    """Split every piece seen before `cfg.until_s` into exactly the players on the pitch."""
+    player_track = dict(result.player_track)
+    team = dict(result.team)
+    model, crop_track, descriptors = _identity_space(result, summaries, table, samples, cfg)
+
+    def chain_of(track: int) -> list[int]:
+        return [t for t, p in player_track.items() if p == player_track[track]]
+
+    def embedding(track: int) -> FloatArray | None:
+        if model is None or crop_track is None or descriptors is None:
+            return None
+        own = crop_track == track
+        if own.sum() >= cfg.min_own_crops:
+            return model.embed(descriptors[own])
+        chain = np.isin(crop_track, chain_of(track))
+        if chain.sum() >= cfg.min_chain_crops:
+            return model.embed(descriptors[chain])
+        return None
+
+    def group_of(track: int) -> int | None:
+        t = team[player_track[track]]
+        if t in BIB_TEAMS or t == NO_TEAM:
+            return t
+        if t == UNSURE_TEAM and _colored_fraction(chain_of(track), summaries) <= (
+            cfg.max_pale_colored_fraction
+        ):
+            return NO_TEAM
+        return None
+
+    ends = _robust_ends(table, cfg.end_window_s)
+    groups: dict[int, list[_Node]] = {}
+    for track in sorted(player_track):
+        s = summaries[track]
+        g = group_of(track)
+        if g is None or s.start_s >= cfg.until_s:
+            continue
+        first, last = ends.get(track, (s.first_xy, s.last_xy))
+        groups.setdefault(g, []).append(
+            _Node(track, s.start_s, s.end_s, first, last, embedding(track))
+        )
+
+    horizon = min(cfg.until_s, max(s.end_s for s in summaries.values()))
+    moved: dict[int, tuple[int, int]] = {}
+    dropped: list[int] = []
+    for g, nodes in groups.items():
+        size = cfg.no_bib_size if g == NO_TEAM else cfg.team_size
+        paths, left_out = _path_cover(nodes, size, horizon, cfg)
+        dropped += left_out
+        taken: set[int] = set()
+        for path in paths:
+            # The path keeps the id of the player most of it already was.
+            seen: dict[int, float] = {}
+            for n in path:
+                p = player_track[n.track]
+                seen[p] = seen.get(p, 0.0) + n.end_s - n.start_s
+            new_id = next(
+                (p for p in sorted(seen, key=lambda p: -seen[p]) if p not in taken),
+                path[0].track,
+            )
+            taken.add(new_id)
+            for n in path:
+                old = player_track[n.track]
+                if old != new_id:
+                    moved[n.track] = (old, new_id)
+                player_track[n.track] = new_id
+            team[new_id] = g
+    for track in dropped:
+        player_track.pop(track, None)
+    team = {p: t for p, t in team.items() if p in set(player_track.values())}
+    new_result = StitchResult(
+        player_track=player_track,
+        team=team,
+        junk=result.junk,
+        sideline=result.sideline,
+        links=result.links,
+        reviewed=result.reviewed,
+    )
+    return RosterResult(new_result, moved, sorted(dropped), {g: len(n) for g, n in groups.items()})
+
+
+def _robust_ends(table: TrackTable, window_s: float) -> dict[int, tuple[FloatArray, FloatArray]]:
+    """Median pitch position over the first and the last `window_s` of every track."""
+    ids = table["track_id"].astype(np.int64)
+    t = table["time_s"]
+    xy = np.column_stack([table["x_m"], table["y_m"]])
+    out: dict[int, tuple[FloatArray, FloatArray]] = {}
+    order = np.lexsort((t, ids))
+    bounds = np.flatnonzero(np.diff(ids[order])) + 1
+    for rows in np.split(order, bounds):
+        if len(rows) == 0:
+            continue
+        times, pos = t[rows], xy[rows]
+        ok = np.isfinite(pos).all(axis=1)
+        head = ok & (times <= times[0] + window_s)
+        tail = ok & (times >= times[-1] - window_s)
+        if head.any() and tail.any():
+            out[int(ids[rows[0]])] = (np.median(pos[head], axis=0), np.median(pos[tail], axis=0))
+    return out
+
+
+def _colored_fraction(tracks: list[int], summaries: dict[int, TrackSummary]) -> float:
+    rows = sum(summaries[t].n_rows for t in tracks)
+    if rows == 0:
+        return 1.0
+    return sum(summaries[t].colored_fraction * summaries[t].n_rows for t in tracks) / rows
+
+
+def _identity_space(
+    result: StitchResult,
+    summaries: dict[int, TrackSummary],
+    table: TrackTable,
+    samples: RowSamples | None,
+    cfg: RosterConfig,
+) -> tuple[IdentityModel | None, np.ndarray | None, FloatArray | None]:
+    """LDA learned on the long chains, and the track of every sampled crop."""
+    if samples is None or len(samples.rows) == 0:
+        return None, None, None
+    crop_track = table["track_id"].astype(np.int64)[samples.rows]
+    seen: dict[int, float] = {}
+    for t, p in result.player_track.items():
+        seen[p] = seen.get(p, 0.0) + summaries[t].duration_s
+    gallery = {p for p, s in seen.items() if s >= cfg.min_gallery_s}
+    labels = np.array(
+        [
+            result.player_track[int(t)]
+            if int(t) in result.player_track and result.player_track[int(t)] in gallery
+            else -1
+            for t in crop_track
+        ],
+        dtype=np.int64,
+    )
+    train = labels >= 0
+    model = fit_identity(samples.descriptors[train], labels[train]) if train.any() else None
+    return model, crop_track, samples.descriptors
+
+
+def _path_cover(
+    nodes: list[_Node], size: int, horizon: float, cfg: RosterConfig
+) -> tuple[list[list[_Node]], list[int]]:
+    """Exactly `size` paths (some may be empty) covering the nodes; the rest dropped."""
+    n = len(nodes)
+    dim = n + size
+    cost = np.full((dim, dim), _FORBIDDEN)
+    for i, a in enumerate(nodes):
+        cost[i, i] = 0.0  # drop: its uncovered time is paid by the path that skips it
+        late = horizon - a.end_s
+        cost[i, n:] = cfg.gap_rate * max(0.0, late) + (cfg.entry_cost if late > cfg.grace_s else 0)
+        for j, b in enumerate(nodes):
+            if i != j:
+                link = _link_cost(a, b, cfg)
+                if link is not None:
+                    cost[i, j] = link
+    for j, b in enumerate(nodes):
+        early = b.start_s
+        cost[n:, j] = cfg.gap_rate * max(0.0, early) + (
+            cfg.entry_cost if early > cfg.grace_s else 0.0
+        )
+    cost[n:, n:] = cfg.gap_rate * horizon + 2.0 * cfg.entry_cost  # a player never seen
+    rows, cols = linear_sum_assignment(cost)
+    nxt = dict(zip(rows.tolist(), cols.tolist(), strict=True))
+    paths: list[list[_Node]] = []
+    for source in range(n, dim):
+        path: list[_Node] = []
+        k = nxt[source]
+        while k < n:
+            path.append(nodes[k])
+            k = nxt[k]
+        if path:
+            paths.append(path)
+    dropped = [nodes[i].track for i in range(n) if nxt[i] == i]
+    return paths, dropped
+
+
+def _link_cost(a: _Node, b: _Node, cfg: RosterConfig) -> float | None:
+    """Cost of b being the next piece of a's player; None if impossible."""
+    if b.start_s < a.end_s - cfg.max_overlap_s or b.start_s <= a.start_s or b.end_s <= a.end_s:
+        return None
+    gap = max(0.0, b.start_s - a.end_s)
+    overlap = max(0.0, a.end_s - b.start_s)
+    cost = cfg.gap_rate * (gap + 2.0 * overlap)  # time covered twice is not covered more
+    if np.isfinite(a.last_xy).all() and np.isfinite(b.first_xy).all():
+        reach = cfg.max_speed_mps * (gap + 2.0 * cfg.end_window_s) + cfg.slack_m
+        dist = float(np.linalg.norm(b.first_xy - a.last_xy))
+        if dist > reach:
+            return None
+        cost += cfg.speed_weight * dist / reach
+    if a.embedding is not None and b.embedding is not None:
+        cost += cfg.appearance_weight * float(np.linalg.norm(a.embedding - b.embedding))
+    else:
+        cost += cfg.appearance_weight * cfg.unknown_appearance
+    return cost
+
+
+def one_box_per_player(table: TrackTable) -> tuple[TrackTable, int]:
+    """Keep the most confident row where one player has two in a frame; rows removed."""
+    player = table["player_track"].astype(np.int64)
+    frame = table["frame"].astype(np.int64)
+    order = np.lexsort((-table["confidence"], frame, player))
+    keys = np.column_stack([player[order], frame[order]])
+    first = np.ones(len(order), dtype=bool)
+    first[1:] = (keys[1:] != keys[:-1]).any(axis=1)
+    keep = np.zeros(len(table), dtype=bool)
+    keep[order[first]] = True
+    return table.filter(keep), int((~keep).sum())
