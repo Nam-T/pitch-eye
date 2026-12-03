@@ -1,0 +1,76 @@
+import numpy as np
+
+from pitch_eye.tracking.appearance import RowSamples
+from pitch_eye.tracking.identity import fit_identity
+from pitch_eye.tracking.swaps import cut_swaps, find_swaps
+from pitch_eye.tracking.table import TrackTable
+
+FPS = 10.0
+N_DIMS = 64
+LOOK = {"a": 3, "b": 30, "c": 50}
+
+
+def _track(
+    tid: int, t0: float, t1: float, start: tuple[float, float], end: tuple[float, float]
+) -> dict[str, np.ndarray]:
+    t = np.arange(t0, t1 + 1e-9, 1 / FPS)
+    frac = np.linspace(0, 1, len(t))
+    return {
+        "frame": np.round(t * FPS),
+        "time_s": t,
+        "track_id": np.full(len(t), tid, dtype=float),
+        "x_m": start[0] + frac * (end[0] - start[0]),
+        "y_m": start[1] + frac * (end[1] - start[1]),
+    }
+
+
+def _table(*tracks: dict[str, np.ndarray]) -> TrackTable:
+    return TrackTable({k: np.concatenate([t[k] for t in tracks]) for k in tracks[0]})
+
+
+def _scene(jump_to_b: bool) -> tuple[TrackTable, RowSamples, dict[int, int]]:
+    """Track 1 follows player a to the left; at 20s it lands on teammate b (track 2,
+    lost 1.5s earlier right there) and follows b from then on."""
+    a_part = _track(1, 0, 19.9, (30, 15), (10.1, 15))
+    b_part = _track(1, 20, 40, (8, 12), (8, 2))  # 2m from a: a lasting jump
+    table = _table(
+        {k: np.concatenate([a_part[k], b_part[k]]) for k in a_part},
+        _track(2, 0, 18.5, (20, 5), (8, 11.8)),  # teammate b, lost near the landing point
+        _track(3, 20.5, 40, (9.5, 15), (2, 15)),  # player a again, new id
+        _track(4, 0, 40, (40, 25), (41, 25)),  # c, far away
+    )
+    rng = np.random.default_rng(1)
+    who = []
+    for tid, t in zip(table["track_id"].astype(int), table["time_s"], strict=True):
+        if tid == 1:
+            who.append("b" if (jump_to_b and t >= 20) else "a")
+        else:
+            who.append({2: "b", 3: "a", 4: "c"}[tid])
+    rows = np.arange(len(table))
+    desc = rng.random((len(rows), N_DIMS)) * 0.3
+    desc[rows, [LOOK[w] for w in who]] += 2.0
+    desc /= desc.sum(axis=1, keepdims=True)
+    samples = RowSamples(rows, desc, np.ones(len(rows)))
+    return table, samples, {1: 0, 2: 0, 3: 0, 4: 0}
+
+
+def test_track_that_jumps_onto_a_teammate_is_cut_there() -> None:
+    table, samples, team = _scene(jump_to_b=True)
+    labels = np.array([int(d.argmax()) for d in samples.descriptors], dtype=np.int64)
+    model = fit_identity(samples.descriptors, labels)
+    assert model is not None
+    swaps = find_swaps(table, samples, model, team)
+    assert [(s.track_id, s.other_track) for s in swaps] == [(1, 2)]
+    assert abs(swaps[0].time_s - 20.0) < 0.15
+    cut = cut_swaps(table, swaps)
+    ids, t = cut["track_id"], cut["time_s"]
+    assert (ids[(t >= 20.0) & (table["track_id"] == 1)] == swaps[0].new_track_id).all()
+    assert (ids[(t < 19.95) & (table["track_id"] == 1)] == 1).all()
+
+
+def test_same_player_through_a_jump_is_not_cut() -> None:
+    table, samples, team = _scene(jump_to_b=False)
+    labels = np.array([int(d.argmax()) for d in samples.descriptors], dtype=np.int64)
+    model = fit_identity(samples.descriptors, labels)
+    assert model is not None
+    assert find_swaps(table, samples, model, team) == []

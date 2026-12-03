@@ -170,6 +170,15 @@ Video mẫu (`--no-subs-before 123`): mảnh 422 (115.6–122.7s) chỉ có th�
 
 Video mẫu: rà 67 đoạn, **không đoạn nào bị nhận ra là người khác**. Đây là một kiểm tra độc lập với bước nối, và nó xác nhận các chuỗi. Không có `--no-subs-before`, mảnh 422 giống cầu thủ 13 nhất (khoảng cách 0.16) nhưng tỉ lệ chỉ 1.39 < 1.6, nên vẫn để riêng. `.meta.json` ghi mọi lần tách/nhận lại ở `identifications`.
 
+## 6a. Track nhảy sang đồng đội (`swaps.py`, khi có `--no-subs-before`)
+Hai đồng đội lướt qua nhau và ByteTrack đôi khi mang ID từ người này sang người kia. Bib cùng màu nên mục 2 không thấy. Ở 20261117 lúc 84.1s, track 158 nhảy 2.6m sang một đồng đội, và hai cầu thủ đổi ID cho nhau tới hết trận.
+
+Ứng viên: mọi lần hai đồng đội áp sát (< 2.5m cùng frame) và mọi cú nhảy **kéo dài** của một track (trung vị vị trí 0.3s sau so với trước lệch >= 1.5m), ghép với từng đồng đội có mặt trong vòng 2.5m quanh chỗ tiếp đất trong 2s trước đó (track riêng của đồng đội đã mất từ 1.5s trước). Chỉ cắt khi, trong không gian nhận diện của mục 6:
+- track sau trông khác track trước (tối đa 10s mỗi bên): >= 0.25. Cùng một track, hai nửa 10s ở trận đó: trung vị 0.09, phân vị 95 là 0.21, lớn nhất 0.28; lần tráo: 0.41;
+- và giống đồng đội: gần đồng đội hơn 1.5 lần so với chính nó lúc trước (lần tráo: 0.21 so với 0.41).
+
+Cắt ở cú nhảy chân lớn nhất, phần sau thành track mới, và danh sách đóng (6b) quyết định nó là ai. Ở 20261117: một lần cắt, đúng chỗ. ID được đánh lại khi một đường đổi (đường giữ ID của người chiếm phần lớn nó): sau lần sửa này số của hai cầu thủ đổi cho nhau cả trận, nên file tên phải đổi theo.
+
 ## 6b. Danh sách đóng: đúng số người trên sân (`roster.py`, `--no-subs-before`)
 Bước nối chỉ nối khi chắc, nên mảnh chưa chắc thành ID mới: trận 5:45 ngày 20261117 còn 58 ID cho 14 người. Khi không ai vào thay trước `--no-subs-before`, số người đã biết (6 bib mỗi đội, 2 thủ môn), và mọi mảnh thấy trước mốc đó được chia cùng lúc thành đúng chừng ấy người.
 

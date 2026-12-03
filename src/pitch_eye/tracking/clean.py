@@ -5,6 +5,7 @@ See docs/en/stitching.md for every rule and the measurements behind it.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ from pitch_eye.tracking.roster import (
     RosterConfig,
     RosterResult,
     assign_roster,
+    identity_space,
     one_box_per_player,
 )
 from pitch_eye.tracking.smooth import smooth_tracks
@@ -43,6 +45,7 @@ from pitch_eye.tracking.split import (
     vote_teams,
 )
 from pitch_eye.tracking.stitch import StitchConfig, StitchResult, stitch_tracks
+from pitch_eye.tracking.swaps import Swap, cut_swaps, find_swaps
 from pitch_eye.tracking.table import TrackSummary, TrackTable, summarize_tracks
 from pitch_eye.tracking.teams import UNSURE_TEAM, TeamModel, classify_teams
 
@@ -67,6 +70,8 @@ class CleanResult:
     identifications: list[Identification] = field(default_factory=list)
     filled_rows: int = 0  # rows added for players on the pitch but not detected
     roster: RosterResult | None = None  # closed roster (no substitute before a time)
+    samples: RowSamples | None = None  # sampled crops of `prepared` (reusable)
+    swaps: list[Swap] = field(default_factory=list)  # tracks that jumped onto a teammate
 
 
 def clean_tracks(
@@ -164,13 +169,33 @@ def clean_tracks(
             )
 
     roster: RosterResult | None = None
+    swaps: list[Swap] = []
     if identity is not None and identity.no_new_players_before_s is not None:
+        roster_cfg = RosterConfig(until_s=identity.no_new_players_before_s)
+        model, _, _ = identity_space(result, summaries, table, samples, roster_cfg)
+        if model is not None and samples is not None:
+            team_of = {t: result.team[p] for t, p in result.player_track.items()}
+            swaps = find_swaps(table, samples, model, team_of)
+        if swaps:
+            table = cut_swaps(table, swaps)
+            summaries = summarize_tracks(table, pitch)
+            player_track = dict(result.player_track)
+            team = dict(result.team)
+            for sw in swaps:
+                player_track[sw.new_track_id] = sw.new_track_id
+                team[sw.new_track_id] = team[player_track[sw.track_id]]
+                log(
+                    f"  track {sw.track_id} jumped onto teammate {sw.other_track} at "
+                    f"{sw.time_s:.1f}s (looks {sw.change:.2f} different after, "
+                    f"{sw.to_other:.2f} from the teammate): rest is track {sw.new_track_id}"
+                )
+            result = dataclasses.replace(result, player_track=player_track, team=team)
         roster = assign_roster(
             result,
             summaries,
             table,
             samples,
-            RosterConfig(until_s=identity.no_new_players_before_s),
+            roster_cfg,
         )
         result = roster.result
         for track, (old, new) in sorted(roster.moved.items()):
@@ -221,4 +246,6 @@ def clean_tracks(
         identifications=identifications,
         filled_rows=filled_rows,
         roster=roster,
+        samples=samples,
+        swaps=swaps,
     )

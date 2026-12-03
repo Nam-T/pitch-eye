@@ -170,6 +170,15 @@ Sample video (`--no-subs-before 123`): fragment 422 (115.6–122.7s) can only be
 
 Sample video: 67 segments checked, **none identified as someone else**. This is a check independent of the stitching step, and it confirms the chains. Without `--no-subs-before`, fragment 422 is most similar to player 13 (distance 0.16) but the ratio is only 1.39 < 1.6, so it stays separate. `.meta.json` records every split/reclaim under `identifications`.
 
+## 6a. A track that jumped onto a teammate (`swaps.py`, with `--no-subs-before`)
+Two teammates brush past each other and ByteTrack sometimes carries an id from one to the other. The bibs are the same colour, so section 2 cannot see it. On 20261117 at 84.1s track 158 jumped 2.6m onto a teammate, and the two players swapped ids for the rest of the match.
+
+Candidates: every contact between teammates (< 2.5m in the same frame) and every **lasting** jump of a track (median position over 0.3s after vs before moves >= 1.5m), paired with each teammate seen within 2.5m of where it landed in the 2s before (the teammate's own track had been lost 1.5s earlier). A candidate is cut only if, in the identity space of section 6:
+- the track looks different after than before (up to 10s each side): >= 0.25. Same track, 10s halves on that match: median 0.09, 95th percentile 0.21, max 0.28; the swap: 0.41;
+- and looks like the teammate: 1.5x nearer to it than to itself before (the swap: 0.21 vs 0.41).
+
+The cut goes at the largest foot jump, the rest becomes a new track, and the closed roster (6b) decides whose it is. On 20261117: one cut, the right one. Ids are renumbered when a path changes (a path keeps the id of the player most of it was): after this fix the two players' numbers swapped for the whole match, so the names file had to follow.
+
 ## 6b. Closed roster: exactly the players on the pitch (`roster.py`, `--no-subs-before`)
 Stitching joins only when sure, so an unsure piece becomes a new id: on the 5:45 match of 20261117 that left 58 ids for 14 people. When no substitute came on before `--no-subs-before`, the number of people is known (6 bibs per team, 2 goalkeepers), and every piece seen before then is split into exactly that many players at once.
 

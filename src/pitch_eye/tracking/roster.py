@@ -100,7 +100,7 @@ def assign_roster(
     """Split every piece seen before `cfg.until_s` into exactly the players on the pitch."""
     player_track = dict(result.player_track)
     team = dict(result.team)
-    model, crop_track, descriptors = _identity_space(result, summaries, table, samples, cfg)
+    model, crop_track, descriptors = identity_space(result, summaries, table, samples, cfg)
 
     def chain_of(track: int) -> list[int]:
         return [t for t, p in player_track.items() if p == player_track[track]]
@@ -204,14 +204,15 @@ def _colored_fraction(tracks: list[int], summaries: dict[int, TrackSummary]) -> 
     return sum(summaries[t].colored_fraction * summaries[t].n_rows for t in tracks) / rows
 
 
-def _identity_space(
+def identity_space(
     result: StitchResult,
     summaries: dict[int, TrackSummary],
     table: TrackTable,
     samples: RowSamples | None,
     cfg: RosterConfig,
 ) -> tuple[IdentityModel | None, np.ndarray | None, FloatArray | None]:
-    """LDA learned on the long chains, and the track of every sampled crop."""
+    """LDA learned on the long chains (the match's own photo album), and the track of
+    every sampled crop."""
     if samples is None or len(samples.rows) == 0:
         return None, None, None
     crop_track = table["track_id"].astype(np.int64)[samples.rows]
