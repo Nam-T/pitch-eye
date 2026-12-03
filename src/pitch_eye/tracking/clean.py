@@ -15,6 +15,7 @@ import numpy as np
 from pitch_eye.calibration.pitch import PitchTemplate
 from pitch_eye.detection.detections import FloatArray
 from pitch_eye.tracking.appearance import RowSamples, sample_rows, track_appearance
+from pitch_eye.tracking.carry import PreviousPlayer, carry_over
 from pitch_eye.tracking.duplicates import (
     Duplicate,
     Handover,
@@ -86,12 +87,15 @@ def clean_tracks(
     samples: RowSamples | None = None,
     identity: IdentityConfig | None = None,
     subs: tuple[Substitution, ...] = (),
+    previous: list[PreviousPlayer] | None = None,
     fill: bool = True,
     smooth: bool = True,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
     the same raw tracks); so does `samples`, the clear crops behind it. `subs`: the only
-    changes to the roster after `identity.no_new_players_before_s` (closed roster)."""
+    changes to the roster after `identity.no_new_players_before_s` (closed roster);
+    `previous`: players on the pitch at the end of the previous video of the match, who
+    start this one and keep their ids (closed roster only)."""
     grid_frames, first_row = np.unique(raw["frame"].astype(np.int64), return_index=True)
     grid_times = raw["time_s"][first_row]
     raw, stray = trim_stray_ends(raw)
@@ -186,7 +190,15 @@ def clean_tracks(
     roster: RosterResult | None = None
     swaps: list[Swap] = []
     if identity is not None and identity.no_new_players_before_s is not None:
-        roster_cfg = RosterConfig(until_s=identity.no_new_players_before_s, subs=subs)
+        carried = carry_over(previous or [], team_model)
+        for c in carried:
+            log(
+                f"  carried over: player {c.player} (team {c.group}) last seen at "
+                f"{c.last_xy.round(1).tolist()} {-c.last_seen_s:.1f}s before this video"
+            )
+        roster_cfg = RosterConfig(
+            until_s=identity.no_new_players_before_s, subs=subs, carried=carried
+        )
         model, _, _ = identity_space(result, summaries, table, samples, roster_cfg)
         if model is not None and samples is not None:
             team_of = {t: result.team[p] for t, p in result.player_track.items()}

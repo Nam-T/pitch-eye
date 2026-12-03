@@ -7,10 +7,12 @@ import pytest
 from pitch_eye.cli import main
 from pitch_eye.ingest.mp4 import mp4_creation_time, recording_date
 from pitch_eye.session import (
+    Session,
     SessionError,
     current_session,
     list_sessions,
     parse_day,
+    previous_chapter,
     resolve_session,
     video_name,
 )
@@ -115,3 +117,14 @@ def test_cli_detect_on_a_new_video_explains_the_missing_calibration(
     assert (tmp_path / "outputs" / "20261011" / "GX09" / "session.json").is_file()
     assert main(["sessions"]) == 0
     assert "20261011/GX09" in capsys.readouterr().out
+
+
+def test_previous_gopro_chapter_of_the_same_day(tmp_path: Path) -> None:
+    day = tmp_path / "20261117"
+    (day / "GX013494").mkdir(parents=True)
+    (day / "GX023494").mkdir()
+    (day / "GX033494").mkdir()
+    prev = previous_chapter(Session(day / "GX023494"))
+    assert prev is not None and prev.root.name == "GX013494"
+    assert previous_chapter(Session(day / "GX013494")) is None
+    assert previous_chapter(Session(day / "GX053494")) is None  # no GX04 session

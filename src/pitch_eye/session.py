@@ -116,6 +116,20 @@ class Session:
         return [step for step, path in steps.items() if path.exists()]
 
 
+_GOPRO_CHAPTER = re.compile(r"^(G[XHO])(\d{2})(\d{4})$")  # GX + chapter + recording
+
+
+def previous_chapter(session: Session) -> Session | None:
+    """The session of the previous chapter of the same GoPro recording, same day, if any
+    (GX023494 -> GX013494): it ended the moment this one started."""
+    match = _GOPRO_CHAPTER.match(session.root.name)
+    if match is None or int(match.group(2)) <= 1:
+        return None
+    prefix, chapter, recording = match.groups()
+    prev = session.root.parent / f"{prefix}{int(chapter) - 1:02d}{recording}"
+    return Session(prev) if prev.is_dir() else None
+
+
 def video_name(video: Path) -> str:
     name = _UNSAFE.sub("_", video.stem).strip("._")
     if not name:

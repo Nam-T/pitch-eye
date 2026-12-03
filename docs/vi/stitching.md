@@ -228,6 +228,21 @@ Bước điền (mục 7) chỉ giữ vị trí một người trong lúc danh s
 
 Bước kho ảnh (mục 6) chỉ ép mảnh lẻ vào người đang đá trước cửa sổ của lần thay đầu tiên.
 
+### Video tiếp theo của cùng trận (`--after NGÀY/VIDEO`, mặc định: chương GoPro trước)
+GoPro chia một lần quay dài thành nhiều chương (GX01xxxx, GX02xxxx, ...): chương sau bắt đầu đúng lúc chương trước kết thúc, cùng những người trên sân. `clean` của GX023494 tự tìm phiên GX013494 cùng ngày (`session.previous_chapter`; `--after` chỉ định phiên khác, `--no-after` tắt) và, khi danh sách đóng, mang cầu thủ của nó sang (`carry.py`):
+
+- những người có trên sân ở frame cuối: ID, màu bib (đội bib ghép theo màu, số đội khác nhau giữa các video), vị trí đo được cuối cùng, và ngoại hình các crop rõ trong 60s cuối (đọc từ video gốc, nhảy thẳng tới đoạn đó);
+- mỗi người mở đầu một đường đi từ đầu trận của nhóm mình: chi phí tới mảnh đầu tiên là một mối nối từ chỗ và dáng vẻ lần cuối thấy họ (khoảng mất hình, tầm với, ngoại hình), không bao giờ tính phí vào sân: họ đã ở trên sân, thấy muộn chỉ là mất hình;
+- đường đi giữ ID của họ ở video trước, và `names.json` của phiên này nhận tên họ (và tên đội).
+
+```mermaid
+flowchart LR
+  P[GX013494 frame cuối<br/>14 người: ID, vị trí, crop] --> R[danh sách GX023494<br/>đường đi đầu trận bắt đầu từ họ]
+  R --> I[cùng ID + tên ở cả hai video]
+```
+
+Không có bước này, mỗi video đánh số lại cầu thủ, và mảnh ngắn ở ngay đầu video có thể vào nhầm đồng đội: ở 20261117, 6s đầu của hai cầu thủ đỏ bị chéo (một người bị che 6s), và mấy giây đầu của hai cầu thủ vàng cũng vậy. Có bước này, mọi người được mang sang bắt đầu cách chỗ họ kết thúc không quá 0.4m (hai người không detect được ở chỗ nối: lần thấy đầu cách 4-6m, sau 1-4s), và crop của cả 14 người khớp phần 1.
+
 20261117, phần 2 (8:52): mốc người xem đưa trễ 48s so với video này (khoảng cách giữa hai mốc, 172s, khớp với một người ra ở biên gần lúc 78.2s và một người ra + một người vào lúc 251.5s, cách nhau 173s), nên dùng `--sub 0@78.5 --sub 0@251.5`. 636 track ID → 16 cầu thủ: 6 + 6 + 2 đá từ đầu và 2 người vào thay. Đội đỏ: người mặc áo trong navy ra lúc 78s, người áo và quần trắng vào lúc 80s; người tay áo trắng, giày cam ra lúc 248s, người áo cam chuyển màu tay xanh vào lúc 251s. Đã kiểm tra bằng mắt 12 crop mỗi cầu thủ đỏ. Dùng nguyên mốc người xem đưa thì cửa sổ trượt cả hai lần thay và bài toán phủ nối nhầm người.
 
 ## 7. Không ai biến mất khỏi bản đồ (`fill.py`)

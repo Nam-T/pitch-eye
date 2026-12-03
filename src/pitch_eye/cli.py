@@ -32,13 +32,17 @@ from pitch_eye.calibration import (
 from pitch_eye.ingest import VideoOpenError, extract_frames, iter_frames, probe
 from pitch_eye.ingest.video import BGRImage
 from pitch_eye.session import (
+    Session,
     SessionError,
     current_session,
     list_sessions,
+    previous_chapter,
     resolve_session,
 )
 
 if TYPE_CHECKING:
+    from pitch_eye.tracking.carry import PreviousPlayer
+    from pitch_eye.tracking.clean import CleanResult
     from pitch_eye.tracking.table import TrackTable
 
 
@@ -284,6 +288,63 @@ def _substitution(text: str) -> tuple[int, float]:
     return int(team), time_s
 
 
+def _previous_video(
+    args: argparse.Namespace, closed_until: float | None
+) -> tuple[list[PreviousPlayer], Session | None]:
+    """Players at the end of the previous video of the match (`--after`, else the previous
+    GoPro chapter of the session), when the roster is closed."""
+    from pitch_eye.tracking.carry import previous_players
+    from pitch_eye.tracking.table import TrackTable
+
+    root: Path | None = getattr(args, "session_root", None)
+    if args.no_after:
+        return [], None
+    if args.after is not None:
+        prev: Session | None = resolve_session(args.after)
+    else:
+        prev = previous_chapter(Session(root)) if root is not None else None
+    if prev is None:
+        return [], None
+    if closed_until is None:
+        print(f"Previous video {prev.name} not used: needs --no-subs-before or --sub")
+        return [], None
+    if not prev.tracks_clean.is_file():
+        print(f"Previous video {prev.name} has no {prev.tracks_clean.name}: not carried over")
+        return [], None
+    print(f"Carrying players over from the end of {prev.name} ...")
+    players = previous_players(TrackTable.read_csv(prev.tracks_clean), prev.video)
+    if prev.video is None:
+        print(f"  {prev.name}: source video not found, appearance unknown")
+    return players, prev
+
+
+def _carry_names(
+    prev: Session, args: argparse.Namespace, previous: list[PreviousPlayer], out: CleanResult
+) -> None:
+    """Names of carried players (and team names) into this session's names file."""
+    from pitch_eye.analytics.names import load_names
+    from pitch_eye.tracking.carry import carry_over
+
+    root: Path | None = getattr(args, "session_root", None)
+    if root is None or not prev.names.is_file():
+        return
+    old = load_names(prev.names)
+    here = Session(root).names
+    data: dict[str, Any] = json.loads(here.read_text(encoding="utf-8")) if here.is_file() else {}
+    players: dict[str, str] = data.setdefault("players", {})
+    teams: dict[str, str] = data.setdefault("teams", {})
+    ids = set(out.stitch.player_track.values())
+    team_before = {p.player: p.team for p in previous}
+    for c in carry_over(previous, out.team_model):
+        if c.player in ids and c.player in old.players:
+            players[str(c.player)] = old.players[c.player]
+        before = team_before[c.player]
+        if c.group >= 0 and before in old.teams:  # team numbers differ between videos
+            teams.setdefault(str(c.group), old.teams[before])
+    here.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"Names of {len(players)} players carried over from {prev.names} -> {here}")
+
+
 def _cmd_clean(args: argparse.Namespace) -> int:
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
     from pitch_eye.tracking.clean import clean_tracks
@@ -300,6 +361,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
             raise SystemExit("--no-subs-before is later than a --sub: drop one of them")
         closed_until = math.inf
 
+    previous, prev_session = _previous_video(args, closed_until)
     pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
     if pitch is None:
         print(f"{args.calibration} not found: using default pitch {DEFAULT_PITCH}")
@@ -310,6 +372,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         args.video,
         identity=IdentityConfig(no_new_players_before_s=closed_until),
         subs=subs,
+        previous=previous,
         fill=not args.no_fill,
         smooth=not args.no_smooth,
     )
@@ -322,6 +385,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     )
     summaries = out.summaries
     clean.write_csv(args.out)
+    if prev_session is not None and previous:
+        _carry_names(prev_session, args, previous, out)
 
     players = sorted(set(result.player_track.values()))
     by_team: dict[int, list[int]] = {}
@@ -572,6 +637,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "for the whole video: every piece is one of the players on the pitch at the time",
     )
     p_cln.add_argument(
+        "--after",
+        metavar="DAY/VIDEO",
+        help="Session of the previous video of the same match (default: the previous "
+        "GoPro chapter, e.g. GX013494 before GX023494): its players start this one and "
+        "keep their ids and names. Needs --no-subs-before or --sub",
+    )
+    p_cln.add_argument(
+        "--no-after", action="store_true", help="Do not carry players over from a previous video"
+    )
+    p_cln.add_argument(
         "--no-fill",
         action="store_true",
         help="Do not add positions for players on the pitch while they are not detected",
@@ -662,6 +737,8 @@ def _apply_session(args: argparse.Namespace) -> None:
             setattr(args, arg, getattr(session, attr))
     if args.command == "render" and args.video is None:
         raise SessionError(f"No video recorded for session {session.name}: pass the video path")
+    if args.command == "clean":
+        args.session_root = session.root
 
 
 def _cmd_sessions(args: argparse.Namespace) -> int:

@@ -26,6 +26,10 @@ Substitutions (`cfg.subs`, team and time, known from the match) open the roster:
 one path that must end around that time (the player going off) and one that must start
 around it (the player coming on), within `sub_window_s`. A player who came on at one
 substitution and went off at a later one is a path from the first to the second.
+
+The next video of the same match (GoPro chapters) starts where the last one ended: the
+players on the pitch then (`cfg.carried`) start the paths of their group, from where and
+looking like they were last seen, and those paths keep their ids from that video.
 """
 
 from __future__ import annotations
@@ -52,6 +56,17 @@ SUB_WINDOW_S = 15.0
 class Substitution:
     team: int  # bib team (0 / 1)
     time_s: float  # when the player went off and the substitute came on
+
+
+@dataclass(frozen=True, slots=True)
+class Carried:
+    """A player on the pitch at the end of the previous video of the match."""
+
+    player: int  # their id there, kept here
+    group: int  # team in this video (bib teams are matched by colour), or NO_TEAM
+    last_xy: FloatArray  # last measured position (m)
+    last_seen_s: float  # when, on this video's clock (<= 0)
+    descriptors: FloatArray  # appearance of their clear crops near the end, (n, D)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +101,7 @@ class RosterConfig:
     max_pale_colored_fraction: float = 0.5
     subs: tuple[Substitution, ...] = ()
     sub_window_s: float = SUB_WINDOW_S
+    carried: tuple[Carried, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,22 +181,40 @@ def assign_roster(
     moved: dict[int, tuple[int, int]] = {}
     dropped: list[int] = list(unsure)
     on_pitch: dict[int, tuple[float, float]] = {}
+    # Ids of the previous video belong to its players only.
+    taken: set[int] = {c.player for c in cfg.carried}
+    fresh = max([*player_track, *player_track.values(), *taken], default=0) + 1
     for g, nodes in groups.items():
         size = cfg.no_bib_size if g == NO_TEAM else cfg.team_size
         subs = sorted(s.time_s for s in cfg.subs if s.team == g)
-        paths, left_out = _path_cover(nodes, size, horizon, cfg, subs)
-        dropped += left_out
-        taken: set[int] = set()
-        for path, came_on, went_off in paths:
-            # The path keeps the id of the player most of it already was.
-            seen: dict[int, float] = {}
-            for n in path:
-                p = player_track[n.track]
-                seen[p] = seen.get(p, 0.0) + n.end_s - n.start_s
-            new_id = next(
-                (p for p in sorted(seen, key=lambda p: -seen[p]) if p not in taken),
-                path[0].track,
+        anchors = [
+            _Node(
+                -c.player,
+                c.last_seen_s - 1.0,
+                c.last_seen_s,
+                c.last_xy,
+                c.last_xy,
+                model.embed(c.descriptors) if model is not None and len(c.descriptors) else None,
             )
+            for c in cfg.carried
+            if c.group == g
+        ][:size]
+        paths, left_out = _path_cover(nodes, size, horizon, cfg, subs, anchors)
+        dropped += left_out
+        for path, came_on, went_off, anchor in paths:
+            if anchor is not None:
+                new_id = -anchor.track
+            else:
+                # The path keeps the id of the player most of it already was.
+                seen: dict[int, float] = {}
+                for n in path:
+                    p = player_track[n.track]
+                    seen[p] = seen.get(p, 0.0) + n.end_s - n.start_s
+                new_id = next(
+                    (p for p in sorted(seen, key=lambda p: -seen[p]) if p not in taken), fresh
+                )
+                if new_id == fresh:
+                    fresh += 1
             taken.add(new_id)
             for n in path:
                 old = player_track[n.track]
@@ -280,10 +314,17 @@ class _End:
 
 
 def _path_cover(
-    nodes: list[_Node], size: int, horizon: float, cfg: RosterConfig, subs: list[float]
-) -> tuple[list[tuple[list[_Node], bool, bool]], list[int]]:
+    nodes: list[_Node],
+    size: int,
+    horizon: float,
+    cfg: RosterConfig,
+    subs: list[float],
+    anchors: list[_Node] | None = None,
+) -> tuple[list[tuple[list[_Node], bool, bool, _Node | None]], list[int]]:
     """Exactly `size + len(subs)` paths (some may be empty) covering the nodes; the rest
-    dropped. A path: its nodes, whether it came on and whether it went off at a sub."""
+    dropped. A path: its nodes, whether it came on and whether it went off at a sub, and
+    the player of the previous video it continues (`anchors`: one per kick-off path)."""
+    anchors = anchors or []
     # A substitution's time is approximate: a player may go off / come on anywhere in
     # the window, uncovered time counts from the time given, with no entry cost inside.
     w = cfg.sub_window_s
@@ -310,9 +351,19 @@ def _path_cover(
                 if link is not None:
                     cost[i, j] = link
     for k, source in enumerate(sources):
+        anchor = anchors[k] if k < len(anchors) else None
         for j, b in enumerate(nodes):
-            if b.start_s >= source.limit:
+            if b.start_s < source.limit:
+                continue
+            if anchor is None:
                 cost[n + k, j] = entry(b.start_s - source.free, source)
+                continue
+            # Continues a player of the previous video: a link (they were on the pitch, so
+            # being first seen late is a gap, not an entry; sample 20261117: hidden 6s).
+            gap = max(0.0, b.start_s - anchor.end_s)
+            fit = _fit_cost(anchor, b, gap, cfg)
+            if fit is not None:
+                cost[n + k, j] = cfg.gap_rate * gap + fit
         for q, sink in enumerate(sinks):
             if source.limit < sink.limit:  # a player never seen
                 cost[n + k, n + q] = cfg.gap_rate * max(0.0, sink.free - source.free) + (
@@ -322,7 +373,7 @@ def _path_cover(
     if cost[rows, cols].max() >= _FORBIDDEN:
         raise ValueError("no roster fits these substitutions")
     nxt = dict(zip(rows.tolist(), cols.tolist(), strict=True))
-    paths: list[tuple[list[_Node], bool, bool]] = []
+    paths: list[tuple[list[_Node], bool, bool, _Node | None]] = []
     for k in range(m):
         path: list[_Node] = []
         j = nxt[n + k]
@@ -330,7 +381,8 @@ def _path_cover(
             path.append(nodes[j])
             j = nxt[j]
         if path:
-            paths.append((path, sources[k].sub, sinks[j - n].sub))
+            anchor = anchors[k] if k < len(anchors) else None
+            paths.append((path, sources[k].sub, sinks[j - n].sub, anchor))
     dropped = [nodes[i].track for i in range(n) if nxt[i] == i]
     return paths, dropped
 
@@ -341,7 +393,15 @@ def _link_cost(a: _Node, b: _Node, cfg: RosterConfig) -> float | None:
         return None
     gap = max(0.0, b.start_s - a.end_s)
     overlap = max(0.0, a.end_s - b.start_s)
-    cost = cfg.gap_rate * (gap + 2.0 * overlap)  # time covered twice is not covered more
+    fit = _fit_cost(a, b, gap, cfg)
+    if fit is None:
+        return None
+    return cfg.gap_rate * (gap + 2.0 * overlap) + fit  # time covered twice is not more
+
+
+def _fit_cost(a: _Node, b: _Node, gap: float, cfg: RosterConfig) -> float | None:
+    """Running speed needed from a's end to b's start, and how different they look."""
+    cost = 0.0
     if np.isfinite(a.last_xy).all() and np.isfinite(b.first_xy).all():
         reach = cfg.max_speed_mps * (gap + 2.0 * cfg.end_window_s) + cfg.slack_m
         dist = float(np.linalg.norm(b.first_xy - a.last_xy))

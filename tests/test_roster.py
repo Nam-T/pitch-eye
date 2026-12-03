@@ -3,6 +3,7 @@ import pytest
 
 from pitch_eye.tracking.appearance import RowSamples
 from pitch_eye.tracking.roster import (
+    Carried,
     RosterConfig,
     Substitution,
     assign_roster,
@@ -179,3 +180,23 @@ def test_coloured_unsure_pieces_are_dropped() -> None:
     out = assign_roster(result, summaries, table, None, RosterConfig(60.0, 6))
     assert out.dropped == [2]
     assert set(out.result.player_track) == {1}
+
+
+def test_players_carried_from_the_previous_video_keep_their_ids() -> None:
+    # Two players; at the start their first pieces are short and swapped in time order.
+    table = _table(
+        _track(1, 0, 3, (20, 10), (21, 10)),  # A, where A ended the last video
+        _track(2, 0, 3, (30, 20), (31, 20)),  # B
+        _track(3, 4, 60, (31, 20), (35, 20)),  # B again
+        _track(4, 4, 60, (21, 10), (25, 10)),  # A again
+    )
+    summaries = summarize_tracks(table)
+    carried = (
+        Carried(803, 1, np.array([20.0, 10.0]), -0.1, np.empty((0, 0))),
+        Carried(12, 1, np.array([30.0, 20.0]), -0.1, np.empty((0, 0))),
+    )
+    cfg = RosterConfig(60.0, 2, carried=carried)
+    out = assign_roster(_each_alone(table), summaries, table, None, cfg)
+    player = out.result.player_track
+    assert player[1] == player[4] == 803
+    assert player[2] == player[3] == 12

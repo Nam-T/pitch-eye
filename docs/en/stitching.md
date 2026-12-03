@@ -228,6 +228,21 @@ The fill step (section 7) holds a player only while the roster has them on: a pl
 
 The gallery step (section 6) forces a fragment onto a player already playing only before the first substitution's window.
 
+### Next video of the same match (`--after DAY/VIDEO`, default: the previous GoPro chapter)
+A GoPro splits a long recording into chapters (GX01xxxx, GX02xxxx, ...): the second starts the moment the first ends, with the same people on the pitch. `clean` of GX023494 finds the session of GX013494 on the same day by itself (`session.previous_chapter`; `--after` names another, `--no-after` turns it off) and, with a closed roster, carries its players over (`carry.py`):
+
+- the players on the pitch in its last frame: id, bib colour (bib teams are matched by colour, team numbers differ between videos), last measured position, and the appearance of their clear crops in its last 60s (read from its source video, seeking to that part);
+- each starts one kick-off path of their group: the cost to its first piece is a link from where and how they were last seen (gap, reach, appearance), never an entry cost: they were on the pitch, a late first sighting is just a gap;
+- the path keeps their id from the previous video, and `names.json` of this session gets their names (and the team names).
+
+```mermaid
+flowchart LR
+  P[GX013494 last frame<br/>14 players: id, position, crops] --> R[GX023494 roster<br/>kick-off paths start from them]
+  R --> I[same ids + names in both videos]
+```
+
+Without it, each video numbers its players anew, and short pieces at the very start can go to the wrong teammate: on 20261117 the first 6s of two red players crossed (a player hidden for 6s), and two yellow players' first seconds too. With it, every carried player starts within 0.4m of where they ended (two who were not detected at the cut: the first sighting is 4-6m on, after 1-4s), and the crops of all 14 match chapter 1.
+
 20261117, second chapter (8:52): the times the viewer gave were 48s late on this video (the gap between the two, 172s, matched an exit at the near line at 78.2s and an exit + entry at 251.5s, 173s apart), so `--sub 0@78.5 --sub 0@251.5`. 636 track ids → 16 players: 6 + 6 + 2 who start and 2 substitutes. Red: the player in a navy undershirt goes off at 78s, a player in white shirt and shorts comes on at 80s; a player in white sleeves and orange boots goes off at 248s, one in an orange gradient shirt with blue sleeves comes on at 251s. Checked by eye on 12 crops per red player. With the viewer's times as given, the window missed both changes and the cover joined the wrong players.
 
 ## 7. Nobody vanishes from the map (`fill.py`)

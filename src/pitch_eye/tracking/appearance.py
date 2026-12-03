@@ -140,7 +140,9 @@ def iter_requested_frames(
         if not cap.isOpened():
             raise VideoOpenError(f"Cannot open video: {video}")
         last = max(by_frame)
-        index = 0
+        index = min(by_frame)
+        if index > 0 and not cap.set(cv2.CAP_PROP_POS_FRAMES, index):
+            index = 0  # cannot seek: read from the start
         while index <= last:
             if not cap.grab():
                 break
