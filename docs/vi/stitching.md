@@ -177,6 +177,8 @@ Hai đồng đội lướt qua nhau và ByteTrack đôi khi mang ID từ ngườ
 - track sau trông khác track trước (tối đa 10s mỗi bên): >= 0.25. Cùng một track, hai nửa 10s ở trận đó: trung vị 0.09, phân vị 95 là 0.21, lớn nhất 0.28; lần tráo: 0.41;
 - và giống đồng đội: gần đồng đội hơn 1.5 lần so với chính nó lúc trước (lần tráo: 0.21 so với 0.41).
 
+Khi một bên không có crop rõ (đông người ở biên xa), cú nhảy kéo dài được cắt chỉ dựa vào hình học, và chỉ khi cả hai đầu cho thấy có hai người: track của đồng đội kết thúc không quá 2s trước cú nhảy (track kia chiếm chỗ), và một track mới cùng đội bắt đầu trong vòng 1s, cách chỗ cú nhảy rời đi không quá 2.5m (có người nhận lại cầu thủ bị bỏ lại), với ít nhất 0.5s track sau cú nhảy. Có crop ở cả hai bên thì vẫn để ngoại hình quyết định. Phần 2 của 20261117: hai lần cắt như vậy. Lúc 5.4s một track nhảy 4.5m trong 0.3s từ một cầu thủ vàng sang đồng đội vừa mất hình ở đó 0.4s trước, và một track mới bắt đầu 0.3s sau ở chỗ nó rời đi; không cắt thì tên hai cầu thủ bị tráo cả phần. Lúc 153.7s một box ôm cả cầu thủ đỏ và vàng nhảy 7m sang một cầu thủ vàng.
+
 Cắt ở cú nhảy chân lớn nhất, phần sau thành track mới, và danh sách đóng (6b) quyết định nó là ai. Ở 20261117: một lần cắt, đúng chỗ. ID được đánh lại khi một đường đổi (đường giữ ID của người chiếm phần lớn nó): sau lần sửa này số của hai cầu thủ đổi cho nhau cả trận, nên file tên phải đổi theo.
 
 ## 6b. Danh sách đóng: đúng số người trên sân (`roster.py`, `--no-subs-before`)

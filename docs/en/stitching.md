@@ -177,6 +177,8 @@ Candidates: every contact between teammates (< 2.5m in the same frame) and every
 - the track looks different after than before (up to 10s each side): >= 0.25. Same track, 10s halves on that match: median 0.09, 95th percentile 0.21, max 0.28; the swap: 0.41;
 - and looks like the teammate: 1.5x nearer to it than to itself before (the swap: 0.21 vs 0.41).
 
+With no clear crops on one side (a crowd at the far line), a lasting jump is cut on its geometry alone, only when both ends say two people were there: the teammate's track ended at most 2s before the jump (it took their place), and a new track of the team starts within 1s, within 2.5m of where the jump left from (someone picked up the player it left), with at least 0.5s of the track after the jump. With crops on both sides appearance still decides. Second chapter of 20261117: two such cuts. At 5.4s a track jumped 4.5m in 0.3s from one yellow player onto a teammate lost there 0.4s before, and a new track started 0.3s later where it left; uncut, the two players' names were swapped for the whole chapter. At 153.7s a box around a red and a yellow player jumped 7m onto a yellow player.
+
 The cut goes at the largest foot jump, the rest becomes a new track, and the closed roster (6b) decides whose it is. On 20261117: one cut, the right one. Ids are renumbered when a path changes (a path keeps the id of the player most of it was): after this fix the two players' numbers swapped for the whole match, so the names file had to follow.
 
 ## 6b. Closed roster: exactly the players on the pitch (`roster.py`, `--no-subs-before`)

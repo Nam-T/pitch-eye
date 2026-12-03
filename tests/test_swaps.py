@@ -74,3 +74,38 @@ def test_same_player_through_a_jump_is_not_cut() -> None:
     model = fit_identity(samples.descriptors, labels)
     assert model is not None
     assert find_swaps(table, samples, model, team) == []
+
+
+def test_jump_without_crops_is_cut_when_both_ends_say_two_people() -> None:
+    # Track 1 follows a; at 5.5s it jumps 4.5m onto teammate b (track 2, lost there at
+    # 5.0s), and a new track 3 picks a up where the jump left from. No crops after it.
+    table = _table(
+        {
+            k: np.concatenate([p[k], q[k]])
+            for p, q in [
+                (_track(1, 0, 5.4, (9, 18), (9, 25)), _track(1, 5.5, 7.5, (7, 29), (7, 31)))
+            ]
+            for k in p
+        },
+        _track(2, 0, 5.0, (4, 30), (6.5, 28.5)),
+        _track(3, 5.7, 20, (8.7, 25), (5, 25)),
+    )
+    rng = np.random.default_rng(2)
+    t = table["time_s"]
+    clear = np.flatnonzero(~((table["track_id"] == 1) & (t >= 5.5)))
+    desc = rng.random((len(clear), N_DIMS))
+    desc /= desc.sum(axis=1, keepdims=True)
+    samples = RowSamples(clear, desc, np.ones(len(clear)))
+    labels = np.array([int(table["track_id"][r]) for r in clear], dtype=np.int64)
+    model = fit_identity(samples.descriptors, labels)
+    assert model is not None
+    team = {1: 1, 2: 1, 3: 1}
+    swaps = find_swaps(table, samples, model, team)
+    assert [(s.track_id, s.other_track) for s in swaps] == [(1, 2)]
+    assert abs(swaps[0].time_s - 5.5) < 0.15 and np.isnan(swaps[0].change)
+    # Without the pick-up at the spot it left, the same jump is not cut.
+    alone = table.filter(table["track_id"] != 3)
+    keep = np.isin(samples.rows, np.flatnonzero(table["track_id"] != 3))
+    rows = np.searchsorted(np.flatnonzero(table["track_id"] != 3), samples.rows[keep])
+    alone_samples = RowSamples(rows, samples.descriptors[keep], np.ones(int(keep.sum())))
+    assert find_swaps(alone, alone_samples, model, {1: 1, 2: 1}) == []

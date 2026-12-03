@@ -211,10 +211,15 @@ def clean_tracks(
             for sw in swaps:
                 player_track[sw.new_track_id] = sw.new_track_id
                 team[sw.new_track_id] = team[player_track[sw.track_id]]
+                why = (
+                    "no clear crops; teammate lost there, a new track took the spot it left"
+                    if np.isnan(sw.change)
+                    else f"looks {sw.change:.2f} different after, {sw.to_other:.2f} from "
+                    "the teammate"
+                )
                 log(
                     f"  track {sw.track_id} jumped onto teammate {sw.other_track} at "
-                    f"{sw.time_s:.1f}s (looks {sw.change:.2f} different after, "
-                    f"{sw.to_other:.2f} from the teammate): rest is track {sw.new_track_id}"
+                    f"{sw.time_s:.1f}s ({why}): rest is track {sw.new_track_id}"
                 )
             result = dataclasses.replace(result, player_track=player_track, team=team)
         roster = assign_roster(

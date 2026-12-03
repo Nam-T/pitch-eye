@@ -17,6 +17,13 @@ Both must hold, which is far stricter than a threshold alone:
 
 The cut goes where the foot position jumped most during the contact. The piece after it
 becomes a new track; stitching's later steps (`roster.assign_roster`) decide whose it is.
+
+Where there are no clear crops to compare (a crowd at the far line), a lasting jump is
+cut on its geometry alone when both ends say two people were there: a teammate was just
+lost at the landing point, and a new track of the team starts where the jump left from,
+within `pickup_s` (sample 20261117, second chapter, 5.4s: a track jumped 4.5m in 0.3s
+onto a teammate lost there, and the player it left was picked up 0.3s later by a new
+track). With crops on both sides, appearance still decides.
 """
 
 from __future__ import annotations
@@ -47,6 +54,8 @@ class SwapConfig:
     jump_m: float = 1.5
     jump_window_s: float = 0.3
     lookback_s: float = 2.0
+    pickup_s: float = 1.0  # a new track starts where the jump left from this soon
+    min_after_s: float = 0.5  # a cut on geometry alone leaves at least this much after
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,8 +64,8 @@ class Swap:
     other_track: int
     time_s: float
     new_track_id: int
-    change: float  # before vs after
-    to_other: float  # after vs the teammate
+    change: float  # before vs after (NaN: cut on geometry alone)
+    to_other: float  # after vs the teammate (NaN: cut on geometry alone)
 
 
 def find_swaps(
@@ -83,21 +92,32 @@ def find_swaps(
 
     swaps: list[Swap] = []
     next_id = int(ids.max()) + 1
-    candidates = _contacts(ids, frames, times, xy, team, cfg) + _jumps(ids, times, xy, team, cfg)
+    jumps = _jumps(ids, times, xy, team, cfg)
+    origin = {(t, o, tc): xy0 for t, o, tc, xy0 in jumps}
+    candidates = _contacts(ids, frames, times, xy, team, cfg) + [j[:3] for j in jumps]
     for track, other, tc in sorted(set(candidates), key=lambda c: c[2]):
         rows = np.flatnonzero(ids == track)
         start, end = times[rows].min(), times[rows].max()
-        if tc - start < cfg.edge_s or end - tc < cfg.edge_s:
-            continue
         before = embed(track, tc - cfg.window_s, tc - 0.3)
         after = embed(track, tc + 0.3, tc + cfg.window_s)
         mate = embed(other, tc - cfg.window_s, tc)
         if before is None or after is None or mate is None:
-            continue
-        change = float(np.linalg.norm(after - before))
-        to_other = float(np.linalg.norm(after - mate))
-        if change < cfg.min_change or to_other * cfg.min_ratio > change:
-            continue
+            left = origin.get((track, other, tc))
+            if (
+                left is None
+                or end - tc < cfg.min_after_s
+                or not _lost_at_landing(ids, times, other, tc, cfg)
+                or not _picked_up(ids, times, xy, team, track, other, tc, left, cfg)
+            ):
+                continue
+            change = to_other = float("nan")
+        else:
+            if tc - start < cfg.edge_s or end - tc < cfg.edge_s:
+                continue
+            change = float(np.linalg.norm(after - before))
+            to_other = float(np.linalg.norm(after - mate))
+            if change < cfg.min_change or to_other * cfg.min_ratio > change:
+                continue
         cut = _biggest_step(times[rows], xy[rows], tc, cfg.episode_gap_s)
         if any(s.track_id == track and abs(s.time_s - cut) < cfg.window_s for s in swaps):
             continue
@@ -152,9 +172,10 @@ def _contacts(
 
 def _jumps(
     ids: IntArray, times: FloatArray, xy: FloatArray, team: dict[int, int], cfg: SwapConfig
-) -> list[tuple[int, int, float]]:
-    """(track, teammate near the landing point, time) of every lasting position jump."""
-    out: list[tuple[int, int, float]] = []
+) -> list[tuple[int, int, float, FloatArray]]:
+    """(track, teammate near the landing point, time, where it left from) of every
+    lasting position jump."""
+    out: list[tuple[int, int, float, FloatArray]] = []
     w = cfg.jump_window_s
     for track in np.unique(ids):
         g = team.get(int(track))
@@ -171,7 +192,8 @@ def _jumps(
             if len(before) == 0 or len(after) == 0:
                 continue
             land = np.nanmedian(after, axis=0)
-            if np.linalg.norm(land - np.nanmedian(before, axis=0)) < cfg.jump_m:
+            left = np.nanmedian(before, axis=0)
+            if np.linalg.norm(land - left) < cfg.jump_m:
                 continue
             near = (
                 (times >= tj - cfg.lookback_s)
@@ -181,8 +203,42 @@ def _jumps(
             )
             for other in np.unique(ids[near]):
                 if team.get(int(other)) == g:
-                    out.append((int(track), int(other), tj))
+                    out.append((int(track), int(other), tj, left))
     return out
+
+
+def _lost_at_landing(
+    ids: IntArray, times: FloatArray, other: int, tj: float, cfg: SwapConfig
+) -> bool:
+    """The teammate's track ends by the jump: the jumping track took their place."""
+    t = times[ids == other]
+    return bool(len(t)) and tj - cfg.lookback_s <= float(t.max()) <= tj + cfg.jump_window_s
+
+
+def _picked_up(
+    ids: IntArray,
+    times: FloatArray,
+    xy: FloatArray,
+    team: dict[int, int],
+    track: int,
+    other: int,
+    tj: float,
+    left: FloatArray,
+    cfg: SwapConfig,
+) -> bool:
+    """A new track of the team starts where the jump left from, right after it."""
+    g = team.get(track)
+    for cand in np.unique(ids[(times >= tj - cfg.jump_window_s) & (times <= tj + cfg.pickup_s)]):
+        if int(cand) in (track, other) or team.get(int(cand)) != g:
+            continue
+        rows = np.flatnonzero(ids == cand)
+        first = rows[np.argmin(times[rows])]
+        if (
+            tj - cfg.jump_window_s <= times[first] <= tj + cfg.pickup_s
+            and np.linalg.norm(xy[first] - left) < cfg.contact_m
+        ):
+            return True
+    return False
 
 
 def _biggest_step(times: FloatArray, xy: FloatArray, near_s: float, within_s: float) -> float:
