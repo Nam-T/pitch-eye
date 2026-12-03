@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -268,12 +269,36 @@ def _cmd_track(args: argparse.Namespace) -> int:
     return 0
 
 
+def _substitution(text: str) -> tuple[int, float]:
+    """`TEAM@TIME` -> (team, seconds); TIME is seconds or m:ss(.s)."""
+    team, sep, when = text.partition("@")
+    try:
+        if not sep or team.strip() not in ("0", "1"):
+            raise ValueError
+        minutes, _, seconds = when.rpartition(":")
+        time_s = float(minutes or 0) * 60 + float(seconds)
+    except ValueError as err:
+        raise argparse.ArgumentTypeError(f"expected TEAM@TIME (e.g. 0@2:06), got {text!r}") from err
+    if time_s < 0:
+        raise argparse.ArgumentTypeError(f"negative time in {text!r}")
+    return int(team), time_s
+
+
 def _cmd_clean(args: argparse.Namespace) -> int:
     from pitch_eye.calibration.pitch import DEFAULT_PITCH
     from pitch_eye.tracking.clean import clean_tracks
     from pitch_eye.tracking.identity import IdentityConfig
+    from pitch_eye.tracking.roster import Substitution
     from pitch_eye.tracking.table import TrackTable
     from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
+
+    subs = tuple(Substitution(team, time_s) for team, time_s in args.sub)
+    closed_until = args.no_subs_before
+    if subs:
+        # Substitutions given: the roster is known for the whole video.
+        if closed_until is not None and closed_until > min(s.time_s for s in subs):
+            raise SystemExit("--no-subs-before is later than a --sub: drop one of them")
+        closed_until = math.inf
 
     pitch = load_calibration(args.calibration).template if args.calibration.is_file() else None
     if pitch is None:
@@ -283,7 +308,8 @@ def _cmd_clean(args: argparse.Namespace) -> int:
         TrackTable.read_csv(args.tracks),
         pitch,
         args.video,
-        identity=IdentityConfig(no_new_players_before_s=args.no_subs_before),
+        identity=IdentityConfig(no_new_players_before_s=closed_until),
+        subs=subs,
         fill=not args.no_fill,
         smooth=not args.no_smooth,
     )
@@ -534,6 +560,16 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help="No substitute came on before this time: every player seen earlier is one "
         "of those already playing (e.g. 123 for a first substitution at 2:03)",
+    )
+    p_cln.add_argument(
+        "--sub",
+        type=_substitution,
+        action="append",
+        default=[],
+        metavar="TEAM@TIME",
+        help="A substitution: bib team (0 / 1, as `clean` prints them) and time in the "
+        "video (seconds or m:ss), e.g. 0@2:06. Repeat for each. The roster is then known "
+        "for the whole video: every piece is one of the players on the pitch at the time",
     )
     p_cln.add_argument(
         "--no-fill",

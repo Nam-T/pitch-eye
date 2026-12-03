@@ -21,11 +21,16 @@ next piece, or the end); a node may instead point to itself, which drops it. The
 
 Pieces that fit no path (a box around two people, someone standing at the line next to
 a player) are dropped rather than given a new id.
+
+Substitutions (`cfg.subs`, team and time, known from the match) open the roster: each adds
+one path that must end around that time (the player going off) and one that must start
+around it (the player coming on), within `sub_window_s`. A player who came on at one
+substitution and went off at a later one is a path from the first to the second.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -38,11 +43,20 @@ from pitch_eye.tracking.table import TrackSummary, TrackTable
 from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, UNSURE_TEAM
 
 _FORBIDDEN = 1e6
+# The time given for a substitution is approximate (sample 20261117: the player came on
+# ~9s before it), and a player going off is often lost under the camera earlier.
+SUB_WINDOW_S = 15.0
+
+
+@dataclass(frozen=True, slots=True)
+class Substitution:
+    team: int  # bib team (0 / 1)
+    time_s: float  # when the player went off and the substitute came on
 
 
 @dataclass(frozen=True, slots=True)
 class RosterConfig:
-    until_s: float  # no substitute came on before this time
+    until_s: float  # the roster is known up to this time (`subs` are the only changes)
     team_size: int = 6  # bib players per team on the pitch
     no_bib_size: int = 2  # goalkeepers (no bib)
     gap_rate: float = 0.05  # cost per second a player is not covered
@@ -70,6 +84,8 @@ class RosterConfig:
     # A white goalkeeper shirt reads "unsure" (pale, see split.VoteConfig); an unsure
     # chain this colourless competes for a goalkeeper place.
     max_pale_colored_fraction: float = 0.5
+    subs: tuple[Substitution, ...] = ()
+    sub_window_s: float = SUB_WINDOW_S
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +94,9 @@ class RosterResult:
     moved: dict[int, tuple[int, int]]  # track -> (old player, new player)
     dropped: list[int]  # tracks that fit no player
     groups: dict[int, int]  # group (team) -> number of pieces it solved
+    # player -> (from, to) known on the pitch: from kick-off / to `until_s` (-inf / inf)
+    # unless the player came on / went off at a substitution, then first / last seen.
+    on_pitch: dict[int, tuple[float, float]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,10 +147,14 @@ def assign_roster(
 
     ends = _robust_ends(table, cfg.end_window_s)
     groups: dict[int, list[_Node]] = {}
+    unsure: list[int] = []  # boxes of no clear kit: around two players, nobody of its own
     for track in sorted(player_track):
         s = summaries[track]
+        if s.start_s >= cfg.until_s:
+            continue
         g = group_of(track)
-        if g is None or s.start_s >= cfg.until_s:
+        if g is None:
+            unsure.append(track)
             continue
         first, last = ends.get(track, (s.first_xy, s.last_xy))
         groups.setdefault(g, []).append(
@@ -140,13 +163,15 @@ def assign_roster(
 
     horizon = min(cfg.until_s, max(s.end_s for s in summaries.values()))
     moved: dict[int, tuple[int, int]] = {}
-    dropped: list[int] = []
+    dropped: list[int] = list(unsure)
+    on_pitch: dict[int, tuple[float, float]] = {}
     for g, nodes in groups.items():
         size = cfg.no_bib_size if g == NO_TEAM else cfg.team_size
-        paths, left_out = _path_cover(nodes, size, horizon, cfg)
+        subs = sorted(s.time_s for s in cfg.subs if s.team == g)
+        paths, left_out = _path_cover(nodes, size, horizon, cfg, subs)
         dropped += left_out
         taken: set[int] = set()
-        for path in paths:
+        for path, came_on, went_off in paths:
             # The path keeps the id of the player most of it already was.
             seen: dict[int, float] = {}
             for n in path:
@@ -163,6 +188,10 @@ def assign_roster(
                     moved[n.track] = (old, new_id)
                 player_track[n.track] = new_id
             team[new_id] = g
+            on_pitch[new_id] = (
+                path[0].start_s if came_on else -np.inf,
+                path[-1].end_s if went_off else np.inf,
+            )
     for track in dropped:
         player_track.pop(track, None)
     team = {p: t for p, t in team.items() if p in set(player_track.values())}
@@ -174,7 +203,13 @@ def assign_roster(
         links=result.links,
         reviewed=result.reviewed,
     )
-    return RosterResult(new_result, moved, sorted(dropped), {g: len(n) for g, n in groups.items()})
+    return RosterResult(
+        new_result,
+        moved,
+        sorted(dropped),
+        {g: len(n) for g, n in groups.items()},
+        on_pitch,
+    )
 
 
 def _robust_ends(table: TrackTable, window_s: float) -> dict[int, tuple[FloatArray, FloatArray]]:
@@ -234,39 +269,68 @@ def identity_space(
     return model, crop_track, samples.descriptors
 
 
+@dataclass(frozen=True, slots=True)
+class _End:
+    """Where a path starts (a source) or ends (a sink)."""
+
+    limit: float  # a source's pieces start after this; a sink's end before it
+    free: float  # a source: pieces starting later leave time uncovered; a sink: earlier
+    grace_s: float  # uncovered this long or less adds no entry cost
+    sub: bool  # at a substitution (else kick-off / the end)
+
+
 def _path_cover(
-    nodes: list[_Node], size: int, horizon: float, cfg: RosterConfig
-) -> tuple[list[list[_Node]], list[int]]:
-    """Exactly `size` paths (some may be empty) covering the nodes; the rest dropped."""
-    n = len(nodes)
-    dim = n + size
+    nodes: list[_Node], size: int, horizon: float, cfg: RosterConfig, subs: list[float]
+) -> tuple[list[tuple[list[_Node], bool, bool]], list[int]]:
+    """Exactly `size + len(subs)` paths (some may be empty) covering the nodes; the rest
+    dropped. A path: its nodes, whether it came on and whether it went off at a sub."""
+    # A substitution's time is approximate: a player may go off / come on anywhere in
+    # the window, uncovered time counts from the time given, with no entry cost inside.
+    w = cfg.sub_window_s
+    sources = [_End(-np.inf, 0.0, cfg.grace_s, False)] * size
+    sources += [_End(t - w, t, w, True) for t in subs]
+    sinks = [_End(np.inf, horizon, cfg.grace_s, False)] * size
+    sinks += [_End(t + w, t, w, True) for t in subs]
+    n, m = len(nodes), len(sources)
+    dim = n + m
+
+    def entry(uncovered: float, end: _End) -> float:
+        late = max(0.0, uncovered)
+        return cfg.gap_rate * late + (cfg.entry_cost if late > end.grace_s else 0.0)
+
     cost = np.full((dim, dim), _FORBIDDEN)
     for i, a in enumerate(nodes):
         cost[i, i] = 0.0  # drop: its uncovered time is paid by the path that skips it
-        late = horizon - a.end_s
-        cost[i, n:] = cfg.gap_rate * max(0.0, late) + (cfg.entry_cost if late > cfg.grace_s else 0)
+        for k, sink in enumerate(sinks):
+            if a.end_s <= sink.limit:
+                cost[i, n + k] = entry(sink.free - a.end_s, sink)
         for j, b in enumerate(nodes):
             if i != j:
                 link = _link_cost(a, b, cfg)
                 if link is not None:
                     cost[i, j] = link
-    for j, b in enumerate(nodes):
-        early = b.start_s
-        cost[n:, j] = cfg.gap_rate * max(0.0, early) + (
-            cfg.entry_cost if early > cfg.grace_s else 0.0
-        )
-    cost[n:, n:] = cfg.gap_rate * horizon + 2.0 * cfg.entry_cost  # a player never seen
+    for k, source in enumerate(sources):
+        for j, b in enumerate(nodes):
+            if b.start_s >= source.limit:
+                cost[n + k, j] = entry(b.start_s - source.free, source)
+        for q, sink in enumerate(sinks):
+            if source.limit < sink.limit:  # a player never seen
+                cost[n + k, n + q] = cfg.gap_rate * max(0.0, sink.free - source.free) + (
+                    2.0 * cfg.entry_cost
+                )
     rows, cols = linear_sum_assignment(cost)
+    if cost[rows, cols].max() >= _FORBIDDEN:
+        raise ValueError("no roster fits these substitutions")
     nxt = dict(zip(rows.tolist(), cols.tolist(), strict=True))
-    paths: list[list[_Node]] = []
-    for source in range(n, dim):
+    paths: list[tuple[list[_Node], bool, bool]] = []
+    for k in range(m):
         path: list[_Node] = []
-        k = nxt[source]
-        while k < n:
-            path.append(nodes[k])
-            k = nxt[k]
+        j = nxt[n + k]
+        while j < n:
+            path.append(nodes[j])
+            j = nxt[j]
         if path:
-            paths.append(path)
+            paths.append((path, sources[k].sub, sinks[j - n].sub))
     dropped = [nodes[i].track for i in range(n) if nxt[i] == i]
     return paths, dropped
 

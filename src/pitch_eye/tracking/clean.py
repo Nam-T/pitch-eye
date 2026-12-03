@@ -30,8 +30,10 @@ from pitch_eye.tracking.identity import (
     refine_with_gallery,
 )
 from pitch_eye.tracking.roster import (
+    SUB_WINDOW_S,
     RosterConfig,
     RosterResult,
+    Substitution,
     assign_roster,
     identity_space,
     one_box_per_player,
@@ -83,11 +85,13 @@ def clean_tracks(
     appearance: dict[int, FloatArray] | None = None,
     samples: RowSamples | None = None,
     identity: IdentityConfig | None = None,
+    subs: tuple[Substitution, ...] = (),
     fill: bool = True,
     smooth: bool = True,
 ) -> CleanResult:
     """Run every cleaning step. `appearance` skips reading the video (cached from a run on
-    the same raw tracks); so does `samples`, the clear crops behind it."""
+    the same raw tracks); so does `samples`, the clear crops behind it. `subs`: the only
+    changes to the roster after `identity.no_new_players_before_s` (closed roster)."""
     grid_frames, first_row = np.unique(raw["frame"].astype(np.int64), return_index=True)
     grid_times = raw["time_s"][first_row]
     raw, stray = trim_stray_ends(raw)
@@ -159,7 +163,18 @@ def clean_tracks(
     result = stitch_tracks(summaries, teams, cfg, appearance)
     identifications: list[Identification] = []
     if samples is not None:
-        result, identifications = refine_with_gallery(result, summaries, table, samples, identity)
+        gallery_cfg = identity
+        if identity is not None and subs and identity.no_new_players_before_s is not None:
+            # Fragments are forced onto players already on the pitch only before the
+            # first substitute could have come on.
+            first_sub = min(s.time_s for s in subs) - SUB_WINDOW_S
+            gallery_cfg = dataclasses.replace(
+                identity,
+                no_new_players_before_s=min(identity.no_new_players_before_s, first_sub),
+            )
+        result, identifications = refine_with_gallery(
+            result, summaries, table, samples, gallery_cfg
+        )
         for ident in identifications:
             verb = {"detached": "looks like", "rejoined": "is", "roster": "can only be"}[ident.kind]
             log(
@@ -171,7 +186,7 @@ def clean_tracks(
     roster: RosterResult | None = None
     swaps: list[Swap] = []
     if identity is not None and identity.no_new_players_before_s is not None:
-        roster_cfg = RosterConfig(until_s=identity.no_new_players_before_s)
+        roster_cfg = RosterConfig(until_s=identity.no_new_players_before_s, subs=subs)
         model, _, _ = identity_space(result, summaries, table, samples, roster_cfg)
         if model is not None and samples is not None:
             team_of = {t: result.team[p] for t, p in result.player_track.items()}
@@ -222,9 +237,11 @@ def clean_tracks(
     filled_rows = 0
     if fill:
         on_pitch_until = identity.no_new_players_before_s if identity is not None else None
-        kept, filled_rows = fill_gaps(
-            kept, grid_frames, grid_times, pitch, FillConfig(on_pitch_until_s=on_pitch_until)
+        fill_cfg = FillConfig(
+            on_pitch_until_s=on_pitch_until,
+            on_pitch=roster.on_pitch if roster is not None else None,
         )
+        kept, filled_rows = fill_gaps(kept, grid_frames, grid_times, pitch, fill_cfg)
         if filled_rows:
             log(f"  {filled_rows} rows filled where a player on the pitch was not detected")
     if smooth:

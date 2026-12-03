@@ -1,7 +1,13 @@
 import numpy as np
+import pytest
 
 from pitch_eye.tracking.appearance import RowSamples
-from pitch_eye.tracking.roster import RosterConfig, assign_roster, one_box_per_player
+from pitch_eye.tracking.roster import (
+    RosterConfig,
+    Substitution,
+    assign_roster,
+    one_box_per_player,
+)
 from pitch_eye.tracking.stitch import StitchResult
 from pitch_eye.tracking.table import TrackTable, summarize_tracks
 from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
@@ -117,3 +123,59 @@ def test_one_box_per_player_keeps_the_more_confident_row() -> None:
     assert len(np.unique(frames)) == len(frames)
     shared = (frames >= 5) & (frames <= 10)
     assert (kept["track_id"][shared] == 2).all()
+
+
+def test_a_substitution_ends_one_player_and_starts_another() -> None:
+    table = _table(
+        _track(1, 0, 60, (10, 10), (12, 10)),  # plays throughout
+        _track(2, 0, 28, (30, 15), (25, 1)),  # goes off at the line around 30s
+        _track(3, 33, 60, (26, 1), (35, 12)),  # comes on there: someone else
+        _track(4, 40, 60, (11, 12), (13, 12)),  # a box near player 1 while seen
+    )
+    summaries = summarize_tracks(table)
+    subs = (Substitution(1, 30.0),)
+    out = assign_roster(
+        _each_alone(table), summaries, table, None, RosterConfig(60.0, 2, subs=subs)
+    )
+    assert _players(out.result) == [[1], [2], [3]]
+    assert out.dropped == [4]
+    p2, p3 = out.result.player_track[2], out.result.player_track[3]
+    assert out.on_pitch[p2] == (-np.inf, 28.0)
+    assert out.on_pitch[p3][0] == 33.0 and out.on_pitch[p3][1] == np.inf
+
+
+def test_without_the_substitution_the_newcomer_continues_the_leaver() -> None:
+    table = _table(
+        _track(1, 0, 60, (10, 10), (12, 10)),
+        _track(2, 0, 28, (30, 15), (25, 1)),
+        _track(3, 33, 60, (26, 1), (35, 12)),
+    )
+    summaries = summarize_tracks(table)
+    out = assign_roster(_each_alone(table), summaries, table, None, RosterConfig(60.0, 2))
+    assert _players(out.result) == [[1], [2, 3]]
+
+
+def test_a_player_on_at_one_substitution_and_off_at_the_next() -> None:
+    table = _table(
+        _track(1, 0, 90, (10, 10), (12, 10)),
+        _track(2, 0, 28, (30, 15), (25, 1)),  # off at 30
+        _track(3, 32, 58, (25, 1), (24, 1)),  # on at 30, off at 60
+        _track(4, 62, 90, (24, 1), (30, 12)),  # on at 60
+    )
+    summaries = summarize_tracks(table)
+    subs = (Substitution(1, 30.0), Substitution(1, 60.0))
+    out = assign_roster(
+        _each_alone(table), summaries, table, None, RosterConfig(90.0, 2, subs=subs)
+    )
+    assert _players(out.result) == [[1], [2], [3], [4]]
+    p3 = out.result.player_track[3]
+    assert out.on_pitch[p3] == pytest.approx((32.0, 58.0))
+
+
+def test_coloured_unsure_pieces_are_dropped() -> None:
+    table = _table(_track(1, 0, 60, (10, 10), (12, 10)), _track(2, 20, 23, (11, 10), (12, 10)))
+    summaries = summarize_tracks(table)
+    result = StitchResult({1: 1, 2: 2}, {1: 1, 2: UNSURE_TEAM}, [], [], [])
+    out = assign_roster(result, summaries, table, None, RosterConfig(60.0, 6))
+    assert out.dropped == [2]
+    assert set(out.result.player_track) == {1}

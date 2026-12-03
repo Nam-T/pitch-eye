@@ -204,7 +204,31 @@ Per group it is a minimum-cost path cover with exactly K paths, solved as one as
 - Two pieces of one player may overlap by up to 1s (the tracker briefly had two boxes); the frames both cover keep the more confident box (`one_box_per_player`). With no overlap allowed, a 38s piece was dropped for overlapping 0.1s.
 - A piece that fits no player is **dropped**, not given a new id. On 20261117: 24 pieces, 124s, the long ones people walking along the far line (y ≈ 30.7m, no bib).
 
+- A piece whose team is still unsure and whose kit is coloured (a box around two players) is dropped too: the roster has nobody it could be.
+
 20261117 (5:45, no substitution): 58 ids → 14 players (6 + 6 + 2) + 3 short unsure boxes, never more than 6 per team on the map; checked by eye on 14 crops per player spread over the match.
+
+### Substitutions (`--sub TEAM@TIME`)
+A substitution changes the roster in a known way: one player of that team goes off and one comes on. `--sub 0@1:18.5` (repeat for each; team as `clean` prints it, time in this video) makes the roster known for the whole video, and each substitution adds to that team's cover:
+
+- a sink at the substitution: one path may end there (the player going off);
+- a source at the substitution: one path may start there (the player coming on). A path from one substitution's source to a later one's sink is a player who came on and went off again.
+
+```mermaid
+flowchart LR
+  K[kick-off] -->|x6| P[paths of team 0]
+  S1[sub at t: comes on] --> P
+  P -->|x6| E[end of video]
+  P --> S2[sub at t: goes off]
+```
+
+The time a viewer gives is approximate, and a player going off is often lost under the camera first, so a path may end / start anywhere within ±15s (`sub_window_s`): uncovered time counts from the given time, with no entry cost inside the window. Which player went off and which came on is left to the cover: their pieces stop linking (appearance, position) at that moment.
+
+The fill step (section 7) holds a player only while the roster has them on: a player who went off is not held after their last sighting, one who came on not before their first.
+
+The gallery step (section 6) forces a fragment onto a player already playing only before the first substitution's window.
+
+20261117, second chapter (8:52): the times the viewer gave were 48s late on this video (the gap between the two, 172s, matched an exit at the near line at 78.2s and an exit + entry at 251.5s, 173s apart), so `--sub 0@78.5 --sub 0@251.5`. 636 track ids → 16 players: 6 + 6 + 2 who start and 2 substitutes. Red: the player in a navy undershirt goes off at 78s, a player in white shirt and shorts comes on at 80s; a player in white sleeves and orange boots goes off at 248s, one in an orange gradient shirt with blue sleeves comes on at 251s. Checked by eye on 12 crops per red player. With the viewer's times as given, the window missed both changes and the cover joined the wrong players.
 
 ## 7. Nobody vanishes from the map (`fill.py`)
 A player on the pitch cannot vanish, but the detector flickers: occlusion by teammates, running into the blind spot below the camera, motion blur during sprints. Left empty, every statistic (time on pitch, distance, heatmap, formation) would read it as "not playing". `clean` adds a row for each missing frame, with a `filled` column:

@@ -41,6 +41,9 @@ class FillConfig:
     # `on_pitch_until_s` is not held back to kick-off).
     team_size: int = 6
     no_bib_size: int = 2
+    # Per player, when they are known to be on the pitch (closed roster with substitutions,
+    # `roster.RosterResult.on_pitch`); overrides `on_pitch_until_s` for those players.
+    on_pitch: dict[int, tuple[float, float]] | None = None
 
 
 def fill_gaps(
@@ -67,7 +70,8 @@ def fill_gaps(
         if team == UNSURE_TEAM:
             continue
         rows = rows[np.argsort(table["frame"][rows], kind="stable")]
-        part = _fill_player(table, rows, frames, times, pitch, cfg)
+        known = (cfg.on_pitch or {}).get(int(player))
+        part = _fill_player(table, rows, frames, times, pitch, cfg, known)
         if part is None:
             continue
         part["player_track"] = np.full(len(part["frame"]), float(player))
@@ -114,6 +118,7 @@ def _fill_player(
     times: FloatArray,
     pitch: PitchTemplate,
     cfg: FillConfig,
+    on_pitch: tuple[float, float] | None,
 ) -> dict[str, FloatArray] | None:
     seen = table["frame"][rows].astype(np.int64)
     xy = np.column_stack([table["x_m"][rows], table["y_m"][rows]])
@@ -140,7 +145,12 @@ def _fill_player(
         ):
             between[a : b + 1] = False
     held = np.zeros_like(missing)
-    if cfg.on_pitch_until_s is not None:
+    if on_pitch is not None:
+        on = (times >= on_pitch[0]) & (times <= on_pitch[1])
+        if cfg.on_pitch_until_s is not None:
+            on &= times < cfg.on_pitch_until_s
+        held |= missing & on & ((frames < first) | (frames > last))
+    elif cfg.on_pitch_until_s is not None:
         on = times < cfg.on_pitch_until_s
         if times[frames == first].min(initial=np.inf) < cfg.on_pitch_until_s:
             held |= missing & on & (frames < first)

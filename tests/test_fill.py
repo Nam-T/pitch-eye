@@ -96,3 +96,15 @@ def test_box_of_unsure_team_is_not_filled() -> None:
     )
     _, added = fill_gaps(table, GRID, TIMES, PITCH, FillConfig(on_pitch_until_s=30.0))
     assert added == 0
+
+
+def test_substitutes_are_held_only_while_the_roster_puts_them_on() -> None:
+    leaver = _rows(1, 0, 2, 12, (20, 10), (25, 1))  # missed at kick-off, off at 15s
+    joiner = _rows(2, 0, 18, 26, (25, 1), (30, 10))  # on at 15s, lost before the end
+    table = _table(leaver, joiner)
+    on_pitch = {1: (-np.inf, 12.0), 2: (18.0, np.inf)}
+    cfg = FillConfig(on_pitch_until_s=np.inf, on_pitch=on_pitch)
+    out, _ = fill_gaps(table, GRID, TIMES, PITCH, cfg)
+    one, two = _player(out, 1), _player(out, 2)
+    assert one["time_s"].min() == 0 and one["time_s"].max() == pytest.approx(12.0)
+    assert two["time_s"].min() == pytest.approx(18.0) and two["time_s"].max() == 30.0

@@ -204,7 +204,31 @@ Mỗi nhóm là bài toán phủ đường đi chi phí nhỏ nhất với đún
 - Hai mảnh của một người được chồng nhau tối đa 1s (tracker tạm có hai box); frame cả hai cùng có thì giữ box tin cậy hơn (`one_box_per_player`). Không cho chồng thì một mảnh 38s bị bỏ vì chồng 0.1s.
 - Mảnh không hợp với người nào thì **bị bỏ**, không thành ID mới. Ở 20261117: 24 mảnh, 124s, các mảnh dài là người đi dọc biên xa (y ≈ 30.7m, không bib).
 
+- Mảnh vẫn chưa chắc đội mà áo có màu (box ôm hai người) cũng bị bỏ: danh sách không có ai là nó.
+
 20261117 (5:45, không thay người): 58 ID → 14 cầu thủ (6 + 6 + 2) + 3 box chưa chắc ngắn, không lúc nào quá 6 người một đội trên bản đồ; đã kiểm tra bằng mắt 14 crop mỗi người rải khắp trận.
+
+### Thay người (`--sub ĐỘI@THỜI_GIAN`)
+Một lần thay người đổi danh sách theo cách đã biết: một người của đội đó ra, một người vào. `--sub 0@1:18.5` (mỗi lần thay một cờ; đội theo số `clean` in ra, thời gian tính trong video này) cho biết danh sách suốt cả video, và mỗi lần thay thêm vào bài toán phủ của đội đó:
+
+- một điểm kết thúc ở lúc thay: một đường đi được dừng ở đó (người ra);
+- một điểm bắt đầu ở lúc thay: một đường đi được bắt đầu ở đó (người vào). Đường đi từ điểm bắt đầu của lần thay này tới điểm kết thúc của lần thay sau là người vào rồi lại ra.
+
+```mermaid
+flowchart LR
+  K[đầu trận] -->|x6| P[các đường đi của đội 0]
+  S1[thay người lúc t: vào] --> P
+  P -->|x6| E[cuối video]
+  P --> S2[thay người lúc t: ra]
+```
+
+Mốc người xem đưa chỉ gần đúng, và người ra sân hay mất hình dưới chân camera trước đó, nên đường đi được dừng / bắt đầu ở bất kỳ đâu trong ±15s (`sub_window_s`): thời gian không phủ tính từ mốc đã cho, trong cửa sổ không tính phí vào/ra. Ai ra, ai vào là do bài toán phủ quyết: các mảnh của họ thôi nối được với nhau (ngoại hình, vị trí) ở đúng lúc đó.
+
+Bước điền (mục 7) chỉ giữ vị trí một người trong lúc danh sách cho họ trên sân: người đã ra không được giữ sau lần thấy cuối, người vào không được giữ trước lần thấy đầu.
+
+Bước kho ảnh (mục 6) chỉ ép mảnh lẻ vào người đang đá trước cửa sổ của lần thay đầu tiên.
+
+20261117, phần 2 (8:52): mốc người xem đưa trễ 48s so với video này (khoảng cách giữa hai mốc, 172s, khớp với một người ra ở biên gần lúc 78.2s và một người ra + một người vào lúc 251.5s, cách nhau 173s), nên dùng `--sub 0@78.5 --sub 0@251.5`. 636 track ID → 16 cầu thủ: 6 + 6 + 2 đá từ đầu và 2 người vào thay. Đội đỏ: người mặc áo trong navy ra lúc 78s, người áo và quần trắng vào lúc 80s; người tay áo trắng, giày cam ra lúc 248s, người áo cam chuyển màu tay xanh vào lúc 251s. Đã kiểm tra bằng mắt 12 crop mỗi cầu thủ đỏ. Dùng nguyên mốc người xem đưa thì cửa sổ trượt cả hai lần thay và bài toán phủ nối nhầm người.
 
 ## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
 Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:
