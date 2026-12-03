@@ -211,3 +211,27 @@ def test_report_lists_meters_for_lines_and_points() -> None:
     assert set(report.per_landmark_m) == set(obs.points) | set(obs.lines)
     assert report.max_m < 0.05
     assert "m" in report.summary()
+
+
+def test_pitch_mask_covers_the_near_side_when_the_near_sideline_is_out_of_view() -> None:
+    """Regression: a GoPro high above the near sideline (model fitted on a real clip).
+    The near sideline lies outside the lens model's valid area, so filling the
+    projected outline cut a chord across the pitch and dropped every player near
+    the camera."""
+    homography = np.array(
+        [
+            [1.168125e-01, 1.275373e-02, -2.944832e00],
+            [1.210064e-03, -4.342810e-02, 4.227137e-01],
+            [-2.012654e-02, 1.425797e-01, 1.0],
+        ]
+    )
+    lens = LensDistortion(k1=-0.36155, k2=0.13639, k3=-0.023632, kx=0.15026, kx2=-0.013778)
+    model = CameraModel(*SIZE, homography, lens)
+    template = PitchTemplate(50.0, 30.0, goal_width_m=3.6)
+    assert np.isnan(model.pitch_to_image([[25.0, -2.0]])).all()  # near sideline: no pixel
+    mask = pitch_mask(model, template, margin_m=1.5)
+    near = model.pitch_to_image([[25.0, 4.0], [15.0, 6.0], [35.0, 6.0], [25.0, 2.0]])
+    off = model.pitch_to_image([[25.0, 34.0], [-6.0, 15.0]])
+    assert np.isfinite(near).all() and np.isfinite(off).all()
+    assert all(mask[int(y), int(x)] == 255 for x, y in near)
+    assert all(mask[int(y), int(x)] == 0 for x, y in off)

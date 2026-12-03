@@ -16,6 +16,7 @@ _GRID_COLOR = (255, 200, 0)
 _POINT_COLOR = (0, 0, 255)
 
 
+_MASK_STEP_PX = 4  # mask resolution: one pitch lookup per 4x4 pixel block
 _MAX_DRAW_COORD = 1e5  # keep coordinates well inside int32 for OpenCV
 
 
@@ -123,21 +124,25 @@ def top_down_view(
 def pitch_mask(model: CameraModel, template: PitchTemplate, *, margin_m: float = 2.0) -> BGRImage:
     """Binary mask (255 inside) of the pitch area plus a margin, in image pixels.
 
-    Used to ignore people on adjacent pitches.
+    Used to ignore people on adjacent pitches. Each pixel is mapped onto the pitch and
+    kept if it lands inside the rectangle grown by `margin_m`. (Filling the projected
+    pitch outline instead breaks when part of the outline lies outside the lens model's
+    valid area, e.g. the near sideline under a high camera: the polygon then cuts a
+    straight chord across the pitch.)
     """
-    length, width, m = template.length_m, template.width_m, margin_m
-    n = 200
-    boundary = np.concatenate(
-        [
-            np.column_stack([np.linspace(-m, length + m, n), np.full(n, -m)]),
-            np.column_stack([np.full(n, length + m), np.linspace(-m, width + m, n)]),
-            np.column_stack([np.linspace(length + m, -m, n), np.full(n, width + m)]),
-            np.column_stack([np.full(n, -m), np.linspace(width + m, -m, n)]),
-        ]
-    )
-    pixels = model.pitch_to_image(boundary)
-    pixels = pixels[_drawable(pixels)]
-    mask = np.zeros((model.image_height, model.image_width), dtype=np.uint8)
-    if len(pixels) >= 3:
-        cv2.fillPoly(mask, [np.round(pixels).astype(np.int32)], 255)
+    w, h, step = model.image_width, model.image_height, _MASK_STEP_PX
+    xs = np.arange(step / 2, w, step)
+    ys = np.arange(step / 2, h, step)
+    gx, gy = np.meshgrid(xs, ys)
+    world = model.image_to_pitch(np.column_stack([gx.ravel(), gy.ravel()]))
+    m = margin_m
+    with np.errstate(invalid="ignore"):
+        inside = (
+            (world[:, 0] >= -m)
+            & (world[:, 0] <= template.length_m + m)
+            & (world[:, 1] >= -m)
+            & (world[:, 1] <= template.width_m + m)
+        )
+    coarse = np.where(inside.reshape(gy.shape), 255, 0).astype(np.uint8)
+    mask: BGRImage = cv2.resize(coarse, (w, h), interpolation=cv2.INTER_NEAREST)
     return mask
