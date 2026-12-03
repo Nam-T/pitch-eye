@@ -275,19 +275,23 @@ def _cmd_track(args: argparse.Namespace) -> int:
     return 0
 
 
-def _substitution(text: str) -> tuple[int, float]:
-    """`TEAM@TIME` -> (team, seconds); TIME is seconds or m:ss(.s)."""
-    team, sep, when = text.partition("@")
+def _substitution(text: str) -> tuple[int, float, int | None]:
+    """`TEAM@TIME[=ID]` -> (team, seconds, id coming on); TIME is seconds or m:ss(.s)."""
+    team, sep, rest = text.partition("@")
+    when, has_id, incoming = rest.partition("=")
     try:
         if not sep or team.strip() not in ("0", "1"):
             raise ValueError
         minutes, _, seconds = when.rpartition(":")
         time_s = float(minutes or 0) * 60 + float(seconds)
+        player = int(incoming) if has_id else None
     except ValueError as err:
-        raise argparse.ArgumentTypeError(f"expected TEAM@TIME (e.g. 0@2:06), got {text!r}") from err
+        raise argparse.ArgumentTypeError(
+            f"expected TEAM@TIME[=ID] (e.g. 0@2:06 or 0@3:32=254), got {text!r}"
+        ) from err
     if time_s < 0:
         raise argparse.ArgumentTypeError(f"negative time in {text!r}")
-    return int(team), time_s
+    return int(team), time_s, player
 
 
 def _previous_video(
@@ -323,7 +327,8 @@ def _previous_video(
 def _carry_names(
     prev: Session, args: argparse.Namespace, previous: list[PreviousPlayer], out: CleanResult
 ) -> None:
-    """Names of carried players (and team names) into this session's names file."""
+    """Names of players seen in the previous video (and team names) into this session's
+    names file."""
     from pitch_eye.analytics.names import load_names
     from pitch_eye.tracking.carry import carry_over
 
@@ -337,9 +342,9 @@ def _carry_names(
     teams: dict[str, str] = data.setdefault("teams", {})
     ids = set(out.stitch.player_track.values())
     team_before = {p.player: p.team for p in previous}
+    for player in sorted(ids & set(old.players)):  # carried over, or back on (--sub =ID)
+        players[str(player)] = old.players[player]
     for c in carry_over(previous, out.team_model):
-        if c.player in ids and c.player in old.players:
-            players[str(c.player)] = old.players[c.player]
         before = team_before[c.player]
         if c.group >= 0 and before in old.teams:  # team numbers differ between videos
             teams.setdefault(str(c.group), old.teams[before])
@@ -355,7 +360,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
     from pitch_eye.tracking.table import TrackTable
     from pitch_eye.tracking.teams import NO_TEAM, UNSURE_TEAM
 
-    subs = tuple(Substitution(team, time_s) for team, time_s in args.sub)
+    subs = tuple(Substitution(team, time_s, player) for team, time_s, player in args.sub)
     closed_until = args.no_subs_before
     if subs:
         # Substitutions given: the roster is known for the whole video.
@@ -712,10 +717,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=_substitution,
         action="append",
         default=[],
-        metavar="TEAM@TIME",
+        metavar="TEAM@TIME[=ID]",
         help="A substitution: bib team (0 / 1, as `clean` prints them) and time in the "
-        "video (seconds or m:ss), e.g. 0@2:06. Repeat for each. The roster is then known "
-        "for the whole video: every piece is one of the players on the pitch at the time",
+        "video (seconds or m:ss), e.g. 0@2:06; =ID when the player coming on played "
+        "earlier that day (keeps their id, e.g. 0@3:32=254). Repeat for each. The roster "
+        "is then known for the whole video: every piece is one of the players on the "
+        "pitch at the time",
     )
     p_cln.add_argument(
         "--after",

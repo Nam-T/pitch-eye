@@ -226,6 +226,8 @@ flowchart LR
 
 The time a viewer gives is approximate, and a player going off is often lost under the camera first, so a path may end / start anywhere within ±15s (`sub_window_s`): uncovered time counts from the given time, with no entry cost inside the window. Which player went off and which came on is left to the cover: their pieces stop linking (appearance, position) at that moment.
 
+A player who played earlier that day and comes back on keeps their id: `--sub 0@3:32=254` makes the path that starts at that substitution player 254, and `clean` copies the names of every id it shares with the previous video (not only those carried over), so the name and the day's totals follow.
+
 The fill step (section 7) holds a player only while the roster has them on: a player who went off is not held after their last sighting, one who came on not before their first.
 
 The gallery step (section 6) forces a fragment onto a player already playing only before the first substitution's window.
@@ -233,7 +235,7 @@ The gallery step (section 6) forces a fragment onto a player already playing onl
 ### Next video of the same match (`--after DAY/VIDEO`, default: the previous GoPro chapter)
 A GoPro splits a long recording into chapters (GX01xxxx, GX02xxxx, ...): the second starts the moment the first ends, with the same people on the pitch. `clean` of GX023494 finds the session of GX013494 on the same day by itself (`session.previous_chapter`; `--after` names another, `--no-after` turns it off) and, with a closed roster, carries its players over (`carry.py`):
 
-- the players on the pitch in its last frame: id, bib colour (bib teams are matched by colour, team numbers differ between videos), last measured position, and the appearance of their clear crops in its last 60s (read from its source video, seeking to that part);
+- the players on the pitch in its last frame: id, bib colour (bib teams are matched by colour, team numbers differ between videos), last measured position, and the appearance of their clear crops over that whole video (read from its source video); players who went off are kept too, as a gallery;
 - each starts one kick-off path of their group: the cost to its first piece is a link from where and how they were last seen (gap, reach, appearance), never an entry cost: they were on the pitch, a late first sighting is just a gap;
 - the path keeps their id from the previous video, and `names.json` of this session gets their names (and the team names).
 
@@ -246,6 +248,20 @@ flowchart LR
 Without it, each video numbers its players anew, and short pieces at the very start can go to the wrong teammate: on 20261117 the first 6s of two red players crossed (a player hidden for 6s), and two yellow players' first seconds too. With it, every carried player starts within 0.4m of where they ended (two who were not detected at the cut: the first sighting is 4-6m on, after 1-4s), and the crops of all 14 match chapter 1.
 
 20261117, second chapter (8:52): the times the viewer gave were 48s late on this video (the gap between the two, 172s, matched an exit at the near line at 78.2s and an exit + entry at 251.5s, 173s apart), so `--sub 0@78.5 --sub 0@251.5`. 636 track ids → 16 players: 6 + 6 + 2 who start and 2 substitutes. Red: the player in a navy undershirt goes off at 78s, a player in white shirt and shorts comes on at 80s; a player in white sleeves and orange boots goes off at 248s, one in an orange gradient shirt with blue sleeves comes on at 251s. Checked by eye on 12 crops per red player. With the viewer's times as given, the window missed both changes and the cover joined the wrong players.
+
+#### Gallery labels: who each piece is, from the previous video
+Links only compare neighbouring pieces, so a path can drift from one player to a look-alike teammate one step at a time. The previous video's players (all of them, those who went off included) are a gallery, and every piece with at least 20 crops of its own is compared with it, in an identity space learned on the previous video:
+
+| Nearest player | Next nearest | Label |
+|---|---|---|
+| ≤ 0.12 | ≥ 1.5x further | that player |
+| ≤ 0.20 | ≥ 2.5x further | that player (blurred or badly lit crops) |
+| ≥ 0.22, in a team taking someone new (a `--sub` without `=ID`), from that window on | | someone new |
+| otherwise | | none |
+
+Joining two pieces labelled differently, starting a carried player's path (or a returning player's, `=ID`) on another player's piece, costs `mismatch_cost` (2.0, as much as a 40s gap).
+
+20261117, third chapter (8:52, `--sub 1@2:18.5 --sub 0@3:32.5=254`; an outsider without a bib who walked to the camera at 3:29-3:51 is dropped as a piece that fits no player). Without labels, two yellow players in red shorts, and two in white sleeves, crossed at 15s and 316s. With labels at a single 0.17 threshold for "someone new", two blurred pieces of the returning red player (0.18-0.19 from their own centre) were labelled new, their path broke, and from 315s they and a teammate were swapped. Right pieces were 0.04-0.20 from their player and at least 2.5x nearer than anyone else when over 0.12; the newcomer's pieces were 0.23-0.37 and at most 2.2x: the table above separates them. 659 track ids → 16 players, all checked on 12 crops each.
 
 ## 7. Nobody vanishes from the map (`fill.py`)
 A player on the pitch cannot vanish, but the detector flickers: occlusion by teammates, running into the blind spot below the camera, motion blur during sprints. Left empty, every statistic (time on pitch, distance, heatmap, formation) would read it as "not playing". `clean` adds a row for each missing frame, with a `filled` column:

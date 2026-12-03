@@ -226,6 +226,8 @@ flowchart LR
 
 Mốc người xem đưa chỉ gần đúng, và người ra sân hay mất hình dưới chân camera trước đó, nên đường đi được dừng / bắt đầu ở bất kỳ đâu trong ±15s (`sub_window_s`): thời gian không phủ tính từ mốc đã cho, trong cửa sổ không tính phí vào/ra. Ai ra, ai vào là do bài toán phủ quyết: các mảnh của họ thôi nối được với nhau (ngoại hình, vị trí) ở đúng lúc đó.
 
+Người đã đá trước đó trong ngày rồi vào lại giữ ID cũ: `--sub 0@3:32=254` cho đường đi bắt đầu ở lần thay đó là cầu thủ 254, và `clean` chép tên của mọi ID trùng với video trước (không chỉ người được mang sang), nên tên và tổng ngày đi theo.
+
 Bước điền (mục 7) chỉ giữ vị trí một người trong lúc danh sách cho họ trên sân: người đã ra không được giữ sau lần thấy cuối, người vào không được giữ trước lần thấy đầu.
 
 Bước kho ảnh (mục 6) chỉ ép mảnh lẻ vào người đang đá trước cửa sổ của lần thay đầu tiên.
@@ -233,7 +235,7 @@ Bước kho ảnh (mục 6) chỉ ép mảnh lẻ vào người đang đá trư�
 ### Video tiếp theo của cùng trận (`--after NGÀY/VIDEO`, mặc định: chương GoPro trước)
 GoPro chia một lần quay dài thành nhiều chương (GX01xxxx, GX02xxxx, ...): chương sau bắt đầu đúng lúc chương trước kết thúc, cùng những người trên sân. `clean` của GX023494 tự tìm phiên GX013494 cùng ngày (`session.previous_chapter`; `--after` chỉ định phiên khác, `--no-after` tắt) và, khi danh sách đóng, mang cầu thủ của nó sang (`carry.py`):
 
-- những người có trên sân ở frame cuối: ID, màu bib (đội bib ghép theo màu, số đội khác nhau giữa các video), vị trí đo được cuối cùng, và ngoại hình các crop rõ trong 60s cuối (đọc từ video gốc, nhảy thẳng tới đoạn đó);
+- những người có trên sân ở frame cuối: ID, màu bib (đội bib ghép theo màu, số đội khác nhau giữa các video), vị trí đo được cuối cùng, và ngoại hình các crop rõ trong cả video đó (đọc từ video gốc); người đã ra sân cũng được giữ, làm gallery;
 - mỗi người mở đầu một đường đi từ đầu trận của nhóm mình: chi phí tới mảnh đầu tiên là một mối nối từ chỗ và dáng vẻ lần cuối thấy họ (khoảng mất hình, tầm với, ngoại hình), không bao giờ tính phí vào sân: họ đã ở trên sân, thấy muộn chỉ là mất hình;
 - đường đi giữ ID của họ ở video trước, và `names.json` của phiên này nhận tên họ (và tên đội).
 
@@ -246,6 +248,20 @@ flowchart LR
 Không có bước này, mỗi video đánh số lại cầu thủ, và mảnh ngắn ở ngay đầu video có thể vào nhầm đồng đội: ở 20261117, 6s đầu của hai cầu thủ đỏ bị chéo (một người bị che 6s), và mấy giây đầu của hai cầu thủ vàng cũng vậy. Có bước này, mọi người được mang sang bắt đầu cách chỗ họ kết thúc không quá 0.4m (hai người không detect được ở chỗ nối: lần thấy đầu cách 4-6m, sau 1-4s), và crop của cả 14 người khớp phần 1.
 
 20261117, phần 2 (8:52): mốc người xem đưa trễ 48s so với video này (khoảng cách giữa hai mốc, 172s, khớp với một người ra ở biên gần lúc 78.2s và một người ra + một người vào lúc 251.5s, cách nhau 173s), nên dùng `--sub 0@78.5 --sub 0@251.5`. 636 track ID → 16 cầu thủ: 6 + 6 + 2 đá từ đầu và 2 người vào thay. Đội đỏ: người mặc áo trong navy ra lúc 78s, người áo và quần trắng vào lúc 80s; người tay áo trắng, giày cam ra lúc 248s, người áo cam chuyển màu tay xanh vào lúc 251s. Đã kiểm tra bằng mắt 12 crop mỗi cầu thủ đỏ. Dùng nguyên mốc người xem đưa thì cửa sổ trượt cả hai lần thay và bài toán phủ nối nhầm người.
+
+#### Nhãn gallery: mỗi mảnh là ai, theo video trước
+Mối nối chỉ so hai mảnh kề nhau, nên một đường đi có thể trôi dần từ một cầu thủ sang đồng đội trông giống. Cầu thủ của video trước (tất cả, kể cả người đã ra) làm gallery, và mỗi mảnh có ít nhất 20 crop của riêng nó được so với gallery, trong không gian nhận dạng học từ video trước:
+
+| Người gần nhất | Người gần thứ hai | Nhãn |
+|---|---|---|
+| ≤ 0.12 | xa hơn ≥ 1.5 lần | người đó |
+| ≤ 0.20 | xa hơn ≥ 2.5 lần | người đó (crop mờ hoặc thiếu sáng) |
+| ≥ 0.22, ở đội có người mới vào (`--sub` không có `=ID`), từ cửa sổ thay người đó trở đi | | người mới |
+| còn lại | | không nhãn |
+
+Nối hai mảnh khác nhãn, hoặc bắt đầu đường đi của người được mang sang (hay người vào lại, `=ID`) trên mảnh của người khác, tốn `mismatch_cost` (2.0, bằng một khoảng mất hình 40s).
+
+20261117, phần 3 (8:52, `--sub 1@2:18.5 --sub 0@3:32.5=254`; một người ngoài không mặc bib đi tới camera lúc 3:29-3:51 bị bỏ như mảnh không khớp cầu thủ nào). Không có nhãn: hai cầu thủ vàng quần đỏ, và hai người tay áo trắng, bị chéo ở 15s và 316s. Có nhãn nhưng chỉ một ngưỡng 0.17 cho "người mới": hai mảnh mờ của cầu thủ đỏ vào lại (cách chính người đó 0.18-0.19) bị gắn là người mới, đường đi của người đó đứt, và từ 315s người đó bị tráo với một đồng đội. Mảnh đúng cách người của nó 0.04-0.20 và, khi trên 0.12, gần hơn mọi người khác ít nhất 2.5 lần; mảnh của người mới cách 0.23-0.37 và nhiều nhất 2.2 lần: bảng trên tách được hai nhóm. 659 track ID → 16 cầu thủ, mỗi người đã kiểm 12 crop.
 
 ## 7. Không ai biến mất khỏi bản đồ (`fill.py`)
 Cầu thủ đang trên sân không thể biến mất, nhưng detector thì nhấp nháy: bị đồng đội che, chạy vào điểm mù dưới chân camera, mờ khi chạy nước rút. Nếu để trống, mọi số liệu (thời gian trên sân, quãng đường, heatmap, đội hình) sẽ hiểu là "không đá". `clean` thêm một hàng cho mỗi frame bị thiếu, với cột `filled`:

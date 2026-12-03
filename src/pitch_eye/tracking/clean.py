@@ -191,7 +191,9 @@ def clean_tracks(
     swaps: list[Swap] = []
     if identity is not None and identity.no_new_players_before_s is not None:
         carried = carry_over(previous or [], team_model)
-        for c in carried:
+        if carried:
+            log(f"  gallery of {len(carried)} players from the previous video")
+        for c in (c for c in carried if c.on_pitch):
             log(
                 f"  carried over: player {c.player} (team {c.group}) last seen at "
                 f"{c.last_xy.round(1).tolist()} {-c.last_seen_s:.1f}s before this video"

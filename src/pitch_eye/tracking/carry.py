@@ -6,8 +6,10 @@ video gives its players new ids, and a few short pieces at the start of the seco
 be joined to the wrong teammate (sample 20261117: the first 6s of two players crossed).
 
 The players on the pitch in the last frame of the previous video are carried over: their
-id, team colour, last measured position and the appearance of their clear crops in its
-last `window_s`. The closed roster (`roster.Carried`) starts their paths from there.
+id, team colour, last measured position and the appearance of their clear crops. The
+closed roster (`roster.Carried`) starts their paths from there. Every player of that
+video (those who went off too) is also in the gallery of known people the roster labels
+pieces with.
 """
 
 from __future__ import annotations
@@ -33,25 +35,25 @@ class PreviousPlayer:
     last_xy: FloatArray
     seen_before_end_s: float  # last measured this long before that video ended
     descriptors: FloatArray
+    on_pitch: bool  # in its last frame
 
 
 def previous_players(
-    table: TrackTable, video: Path | None, window_s: float = 60.0
+    table: TrackTable, video: Path | None, window_s: float = np.inf
 ) -> list[PreviousPlayer]:
-    """Players on the pitch in the last frame of a cleaned video (`tracks_clean.csv`)."""
+    """Every player of a cleaned video (`tracks_clean.csv`), with their crops in its last
+    `window_s`, and whether they were on the pitch in its last frame."""
     end_frame = table["frame"].max()
     end_s = float(table["time_s"].max())
     player = table["player_track"].astype(np.int64)
     team = table["team"].astype(np.int64)
-    on_at_end = np.unique(player[table["frame"] == end_frame])
+    on_at_end = set(np.unique(player[table["frame"] == end_frame]).tolist())
     measured = table["filled"] == MEASURED
-    recent = table.filter(
-        measured & np.isin(player, on_at_end) & (table["time_s"] >= end_s - window_s)
-    )
+    recent = table.filter(measured & (table["time_s"] >= end_s - window_s))
     samples = sample_rows(video, recent) if video is not None and len(recent) else None
     recent_player = recent["player_track"].astype(np.int64)
     out: list[PreviousPlayer] = []
-    for p in on_at_end:
+    for p in np.unique(player):
         rows = np.flatnonzero(measured & (player == p))
         if len(rows) == 0:
             continue
@@ -73,6 +75,7 @@ def previous_players(
                 last_xy=np.array([table["x_m"][last], table["y_m"][last]]),
                 seen_before_end_s=end_s - float(table["time_s"][last]),
                 descriptors=descriptors,
+                on_pitch=int(p) in on_at_end,
             )
         )
     return out
@@ -88,5 +91,7 @@ def carry_over(players: list[PreviousPlayer], team_model: TeamModel) -> tuple[Ca
             group = team_model.nearest(p.kit_ab)
         else:
             continue
-        out.append(Carried(p.player, group, p.last_xy, -p.seen_before_end_s, p.descriptors))
+        out.append(
+            Carried(p.player, group, p.last_xy, -p.seen_before_end_s, p.descriptors, p.on_pitch)
+        )
     return tuple(out)

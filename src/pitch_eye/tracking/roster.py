@@ -30,6 +30,17 @@ substitution and went off at a later one is a path from the first to the second.
 The next video of the same match (GoPro chapters) starts where the last one ended: the
 players on the pitch then (`cfg.carried`) start the paths of their group, from where and
 looking like they were last seen, and those paths keep their ids from that video.
+
+Their crops over the whole previous video (players who went off included) are a gallery of
+known people: a piece that clearly looks like one of them (`known_max_distance` and
+`known_min_ratio` nearer than the next, or a little further but far nearer than anyone
+else: `known_far_*`) is labelled with them; in a team that takes on someone new, one far
+from all of them (`new_min_distance`) is labelled as that newcomer. Joining two pieces
+labelled differently, or starting a carried player's path (or a returning player's,
+`Substitution.incoming`) on someone else's piece, costs `mismatch_cost`. Links
+only compare neighbouring pieces, so without labels a path could drift from one player
+to a look-alike teammate (sample 20261117, third chapter: two yellow players with red
+shorts, and two with white sleeves, crossed at 15s and 316s).
 """
 
 from __future__ import annotations
@@ -47,6 +58,7 @@ from pitch_eye.tracking.table import TrackSummary, TrackTable
 from pitch_eye.tracking.teams import BIB_TEAMS, NO_TEAM, UNSURE_TEAM
 
 _FORBIDDEN = 1e6
+NEW_PLAYER = -(10**9)  # gallery label: looks like none of the previous video's players
 # The time given for a substitution is approximate (sample 20261117: the player came on
 # ~9s before it), and a player going off is often lost under the camera earlier.
 SUB_WINDOW_S = 15.0
@@ -56,6 +68,7 @@ SUB_WINDOW_S = 15.0
 class Substitution:
     team: int  # bib team (0 / 1)
     time_s: float  # when the player went off and the substitute came on
+    incoming: int | None = None  # id of the player coming on, if they played before
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +79,8 @@ class Carried:
     group: int  # team in this video (bib teams are matched by colour), or NO_TEAM
     last_xy: FloatArray  # last measured position (m)
     last_seen_s: float  # when, on this video's clock (<= 0)
-    descriptors: FloatArray  # appearance of their clear crops near the end, (n, D)
+    descriptors: FloatArray  # appearance of their clear crops in that video, (n, D)
+    on_pitch: bool = True  # at its end (else: went off; only in the gallery)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +116,18 @@ class RosterConfig:
     subs: tuple[Substitution, ...] = ()
     sub_window_s: float = SUB_WINDOW_S
     carried: tuple[Carried, ...] = ()
+    # Gallery labels (previous video's players). In 20261117's third chapter right pieces
+    # were mostly 0.04-0.12 from their player; some (blur, light) 0.13-0.20 but still
+    # >= 2.5x nearer than anyone else, while the newcomer was at most 2.2x.
+    known_max_distance: float = 0.12
+    known_min_ratio: float = 1.5
+    known_far_max_distance: float = 0.20
+    known_far_min_ratio: float = 2.5
+    # ... and a piece of a team that takes on someone new (a substitution without
+    # `incoming`), from its window on, this far from all of them is that newcomer
+    # (0.23-0.37 there; returning players' blurred pieces reached 0.19).
+    new_min_distance: float = 0.22
+    mismatch_cost: float = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +149,7 @@ class _Node:
     first_xy: FloatArray
     last_xy: FloatArray
     embedding: FloatArray | None
+    known: int | None = None  # clearly this player of the previous video, or NEW_PLAYER
 
 
 def assign_roster(
@@ -151,6 +178,44 @@ def assign_roster(
             return model.embed(descriptors[chain])
         return None
 
+    gallery: dict[int, tuple[int, FloatArray]] = {}  # player -> (group, centre)
+    if model is not None:
+        for c in cfg.carried:
+            if len(c.descriptors) >= cfg.min_own_crops:
+                gallery[c.player] = (c.group, model.embed(c.descriptors))
+
+    # team -> earliest time someone new (not in the gallery) can be on the pitch
+    newcomer_from: dict[int, float] = {}
+    for sub in cfg.subs:
+        if sub.incoming is None:
+            t0 = sub.time_s - cfg.sub_window_s
+            newcomer_from[sub.team] = min(newcomer_from.get(sub.team, t0), t0)
+
+    def known(track: int, group: int) -> int | None:
+        """The gallery player this piece clearly is (or NEW_PLAYER), from its own crops."""
+        if model is None or crop_track is None or descriptors is None:
+            return None
+        own = crop_track == track
+        if own.sum() < cfg.min_own_crops:
+            return None
+        e = model.embed(descriptors[own])
+        dist = sorted(
+            (float(np.linalg.norm(e - centre)), p)
+            for p, (g, centre) in gallery.items()
+            if g == group
+        )
+        if not dist:
+            return None
+        d1, nearest = dist[0]
+        ratio = dist[1][0] / d1 if len(dist) > 1 and d1 > 0 else np.inf
+        if (d1 <= cfg.known_max_distance and ratio >= cfg.known_min_ratio) or (
+            d1 <= cfg.known_far_max_distance and ratio >= cfg.known_far_min_ratio
+        ):
+            return nearest
+        if d1 >= cfg.new_min_distance and summaries[track].end_s > newcomer_from.get(group, np.inf):
+            return NEW_PLAYER
+        return None
+
     def group_of(track: int) -> int | None:
         t = team[player_track[track]]
         if t in BIB_TEAMS or t == NO_TEAM:
@@ -174,7 +239,7 @@ def assign_roster(
             continue
         first, last = ends.get(track, (s.first_xy, s.last_xy))
         groups.setdefault(g, []).append(
-            _Node(track, s.start_s, s.end_s, first, last, embedding(track))
+            _Node(track, s.start_s, s.end_s, first, last, embedding(track), known(track, g))
         )
 
     horizon = min(cfg.until_s, max(s.end_s for s in summaries.values()))
@@ -183,10 +248,11 @@ def assign_roster(
     on_pitch: dict[int, tuple[float, float]] = {}
     # Ids of the previous video belong to its players only.
     taken: set[int] = {c.player for c in cfg.carried}
+    taken |= {s.incoming for s in cfg.subs if s.incoming is not None}
     fresh = max([*player_track, *player_track.values(), *taken], default=0) + 1
     for g, nodes in groups.items():
         size = cfg.no_bib_size if g == NO_TEAM else cfg.team_size
-        subs = sorted(s.time_s for s in cfg.subs if s.team == g)
+        subs = sorted((s for s in cfg.subs if s.team == g), key=lambda s: s.time_s)
         anchors = [
             _Node(
                 -c.player,
@@ -195,15 +261,18 @@ def assign_roster(
                 c.last_xy,
                 c.last_xy,
                 model.embed(c.descriptors) if model is not None and len(c.descriptors) else None,
+                c.player,
             )
             for c in cfg.carried
-            if c.group == g
+            if c.group == g and c.on_pitch
         ][:size]
         paths, left_out = _path_cover(nodes, size, horizon, cfg, subs, anchors)
         dropped += left_out
-        for path, came_on, went_off, anchor in paths:
+        for path, came_on, went_off, anchor, incoming in paths:
             if anchor is not None:
                 new_id = -anchor.track
+            elif incoming is not None:
+                new_id = incoming  # a player coming back on keeps their id
             else:
                 # The path keeps the id of the player most of it already was.
                 seen: dict[int, float] = {}
@@ -311,6 +380,7 @@ class _End:
     free: float  # a source: pieces starting later leave time uncovered; a sink: earlier
     grace_s: float  # uncovered this long or less adds no entry cost
     sub: bool  # at a substitution (else kick-off / the end)
+    player: int | None = None  # a source: id of the player coming on, if known
 
 
 def _path_cover(
@@ -318,20 +388,21 @@ def _path_cover(
     size: int,
     horizon: float,
     cfg: RosterConfig,
-    subs: list[float],
+    subs: list[Substitution],
     anchors: list[_Node] | None = None,
-) -> tuple[list[tuple[list[_Node], bool, bool, _Node | None]], list[int]]:
+) -> tuple[list[tuple[list[_Node], bool, bool, _Node | None, int | None]], list[int]]:
     """Exactly `size + len(subs)` paths (some may be empty) covering the nodes; the rest
-    dropped. A path: its nodes, whether it came on and whether it went off at a sub, and
-    the player of the previous video it continues (`anchors`: one per kick-off path)."""
+    dropped. A path: its nodes, whether it came on and whether it went off at a sub, the
+    player of the previous video it continues (`anchors`: one per kick-off path), and the
+    known id of the player who came on at its substitution."""
     anchors = anchors or []
     # A substitution's time is approximate: a player may go off / come on anywhere in
     # the window, uncovered time counts from the time given, with no entry cost inside.
     w = cfg.sub_window_s
     sources = [_End(-np.inf, 0.0, cfg.grace_s, False)] * size
-    sources += [_End(t - w, t, w, True) for t in subs]
+    sources += [_End(s.time_s - w, s.time_s, w, True, s.incoming) for s in subs]
     sinks = [_End(np.inf, horizon, cfg.grace_s, False)] * size
-    sinks += [_End(t + w, t, w, True) for t in subs]
+    sinks += [_End(s.time_s + w, s.time_s, w, True) for s in subs]
     n, m = len(nodes), len(sources)
     dim = n + m
 
@@ -357,6 +428,8 @@ def _path_cover(
                 continue
             if anchor is None:
                 cost[n + k, j] = entry(b.start_s - source.free, source)
+                if source.player is not None and b.known not in (None, source.player):
+                    cost[n + k, j] += cfg.mismatch_cost  # a returning player's look
                 continue
             # Continues a player of the previous video: a link (they were on the pitch, so
             # being first seen late is a gap, not an entry; sample 20261117: hidden 6s).
@@ -373,7 +446,7 @@ def _path_cover(
     if cost[rows, cols].max() >= _FORBIDDEN:
         raise ValueError("no roster fits these substitutions")
     nxt = dict(zip(rows.tolist(), cols.tolist(), strict=True))
-    paths: list[tuple[list[_Node], bool, bool, _Node | None]] = []
+    paths: list[tuple[list[_Node], bool, bool, _Node | None, int | None]] = []
     for k in range(m):
         path: list[_Node] = []
         j = nxt[n + k]
@@ -382,7 +455,7 @@ def _path_cover(
             j = nxt[j]
         if path:
             anchor = anchors[k] if k < len(anchors) else None
-            paths.append((path, sources[k].sub, sinks[j - n].sub, anchor))
+            paths.append((path, sources[k].sub, sinks[j - n].sub, anchor, sources[k].player))
     dropped = [nodes[i].track for i in range(n) if nxt[i] == i]
     return paths, dropped
 
@@ -402,6 +475,8 @@ def _link_cost(a: _Node, b: _Node, cfg: RosterConfig) -> float | None:
 def _fit_cost(a: _Node, b: _Node, gap: float, cfg: RosterConfig) -> float | None:
     """Running speed needed from a's end to b's start, and how different they look."""
     cost = 0.0
+    if a.known is not None and b.known is not None and a.known != b.known:
+        cost += cfg.mismatch_cost  # the gallery says: two different people
     if np.isfinite(a.last_xy).all() and np.isfinite(b.first_xy).all():
         reach = cfg.max_speed_mps * (gap + 2.0 * cfg.end_window_s) + cfg.slack_m
         dist = float(np.linalg.norm(b.first_xy - a.last_xy))

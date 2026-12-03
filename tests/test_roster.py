@@ -200,3 +200,80 @@ def test_players_carried_from_the_previous_video_keep_their_ids() -> None:
     player = out.result.player_track
     assert player[1] == player[4] == 803
     assert player[2] == player[3] == 12
+
+
+def test_a_player_coming_back_on_keeps_the_id_given() -> None:
+    table = _table(
+        _track(1, 0, 60, (10, 10), (12, 10)),
+        _track(2, 0, 28, (30, 15), (25, 1)),  # off at 30
+        _track(3, 33, 60, (26, 1), (35, 12)),  # back on: played earlier as 254
+    )
+    summaries = summarize_tracks(table)
+    subs = (Substitution(1, 30.0, incoming=254),)
+    out = assign_roster(
+        _each_alone(table), summaries, table, None, RosterConfig(60.0, 2, subs=subs)
+    )
+    assert out.result.player_track[3] == 254
+    assert out.result.player_track[2] != 254
+
+
+def _looks(table: TrackTable, looks: dict[int, int], seed: int = 0) -> RowSamples:
+    """Crops of every row; track t looks like feature `looks[t]`."""
+    rng = np.random.default_rng(seed)
+    rows = np.arange(len(table))
+    tids = table["track_id"].astype(int)
+    desc = rng.random((len(rows), N_DIMS)) * 0.3
+    desc[rows, [looks[int(t)] for t in tids]] += 2.0
+    desc /= desc.sum(axis=1, keepdims=True)
+    return RowSamples(rows, desc, np.ones(len(rows)))
+
+
+def _gallery(feature: int, n: int = 40, seed: int = 1) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    desc = rng.random((n, N_DIMS)) * 0.3
+    desc[:, feature] += 2.0
+    return desc / desc.sum(axis=1, keepdims=True)
+
+
+def test_carried_players_stay_apart_where_their_runs_cross() -> None:
+    # A and B meet and turn back at 30s: by position and run, each next piece looks like
+    # the other player's.
+    table = _table(
+        _track(1, 0, 29, (10, 10), (20, 10)),  # A
+        _track(2, 0, 29, (30, 10), (21, 10)),  # B
+        _track(3, 31, 60, (21, 10), (10, 12)),  # A turned back, from where B was
+        _track(4, 31, 60, (20, 10), (30, 12)),  # B turned back, from where A was
+    )
+    samples = _looks(table, {1: 3, 2: 30, 3: 3, 4: 30})
+    carried = (
+        Carried(803, 1, np.array([10.0, 10.0]), -0.1, _gallery(3)),
+        Carried(12, 1, np.array([30.0, 10.0]), -0.1, _gallery(30)),
+    )
+    # appearance barely counts on links: the gallery has to tell them apart
+    cfg = RosterConfig(60.0, 2, carried=carried, min_gallery_s=20.0, appearance_weight=0.05)
+    out = assign_roster(_each_alone(table), summarize_tracks(table), table, samples, cfg)
+    player = out.result.player_track
+    assert player[1] == player[3] == 803
+    assert player[2] == player[4] == 12
+
+
+def test_someone_new_is_not_merged_into_a_known_player() -> None:
+    # A goes off at 30s; a newcomer (looks like nobody before) comes on at the same spot.
+    table = _table(
+        _track(1, 0, 60, (40, 10), (42, 10)),  # B, all along
+        _track(2, 0, 29, (10, 10), (20, 1)),  # A, off
+        _track(3, 31, 60, (20, 1), (15, 10)),  # newcomer
+    )
+    samples = _looks(table, {1: 30, 2: 3, 3: 50})
+    carried = (
+        Carried(803, 1, np.array([10.0, 10.0]), -0.1, _gallery(3)),
+        Carried(12, 1, np.array([40.0, 10.0]), -0.1, _gallery(30)),
+    )
+    subs = (Substitution(1, 30.0),)
+    cfg = RosterConfig(
+        60.0, 2, subs=subs, carried=carried, min_gallery_s=20.0, appearance_weight=0.05
+    )
+    out = assign_roster(_each_alone(table), summarize_tracks(table), table, samples, cfg)
+    player = out.result.player_track
+    assert player[2] == 803
+    assert player[3] not in (803, 12)
