@@ -43,6 +43,8 @@ from pitch_eye.session import (
 )
 
 if TYPE_CHECKING:
+    from pitch_eye.analytics.events import Event
+    from pitch_eye.analytics.names import Names
     from pitch_eye.tracking.carry import PreviousPlayer
     from pitch_eye.tracking.clean import CleanResult
     from pitch_eye.tracking.table import TrackTable
@@ -199,6 +201,69 @@ def _add_pitch_args(parser: argparse.ArgumentParser, *, fallback: str) -> None:
     group.add_argument("--length", type=float, default=None, help="Pitch length (m)")
     group.add_argument("--width", type=float, default=None, help="Pitch width (m)")
     group.add_argument("--goal-width", type=float, default=None, help="Goal width (m)")
+
+
+def _cmd_detect_ball(args: argparse.Namespace) -> int:
+    from pitch_eye.detection.ball import detect_balls
+    from pitch_eye.detection.detections import BALL_CLASS
+    from pitch_eye.detection.detector import PlayerDetector
+
+    calib = load_calibration(args.calibration)
+    detector = PlayerDetector(args.weights, imgsz=args.imgsz, conf=args.conf, classes=(BALL_CLASS,))
+    info = probe(args.video)
+    end_s = args.end if args.end is not None else info.duration_s
+    total = max(1, round((end_s - args.start) * info.fps / args.stride))
+    print(f"Ball candidates in {args.video.name}, ~{total} frames, imgsz {args.imgsz}")
+    t0 = time.perf_counter()
+
+    def progress(n: int, n_found: int) -> None:
+        if n % 300 == 0 or n == total:
+            fps = n / (time.perf_counter() - t0)
+            eta = (total - n) / fps if fps > 0 else 0.0
+            print(f"  {n}/{total} frames, {fps:.1f} fps, ~{eta / 60:.0f} min left", flush=True)
+
+    balls = detect_balls(
+        args.video,
+        calib,
+        detector,
+        start_s=args.start,
+        end_s=args.end,
+        stride=args.stride,
+        progress=progress,
+    )
+    balls.save(args.out)
+    print(f"Done: {len(balls)} candidates in {len(balls.frame_index)} frames -> {args.out}")
+    return 0
+
+
+def _cmd_events(args: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from pitch_eye.analytics.events import detect_events, write_events
+    from pitch_eye.detection.ball import BallCandidates
+    from pitch_eye.detection.cache import DetectionCache
+    from pitch_eye.tracking.ball import ball_track
+    from pitch_eye.tracking.table import TrackTable
+
+    calib = load_calibration(args.calibration)
+    for path, step in ((args.balls, "detect-ball"), (args.tracks, "clean")):
+        if not path.is_file():
+            raise SessionError(f"No {path}: run 'pitch-eye {step}' first")
+    ball = ball_track(
+        BallCandidates.load(args.balls), DetectionCache.load(args.detections), calib.model
+    )
+    ball.write_csv(args.ball_out)
+    measured = int((ball["filled"] == 0).sum())
+    print(f"Ball: {measured} frames measured, {len(ball) - measured} filled -> {args.ball_out}")
+    found = detect_events(TrackTable.read_csv(args.tracks), ball, calib.template)
+    write_events(args.out, found.events)
+    kinds = Counter(f"{e.kind} {e.outcome}" for e in found.events)
+    print(
+        f"{len(found.possessions)} possessions, keepers' teams {found.keeper_team}: "
+        + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items()))
+        + f" -> {args.out}"
+    )
+    return 0
 
 
 def _cmd_detect(args: argparse.Namespace) -> int:
@@ -508,7 +573,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     if not args.names.is_file():
         print(f"{args.names} not found: players are shown by id")
     table = TrackTable.read_csv(args.tracks)
-    result = analyze(table, template, teams, args.out, names=names)
+    events = _video_events(args.tracks.parent)
+    result = analyze(table, template, teams, args.out, names=names, events=events)
     pdf_path = args.out / "ranking.pdf"
     write_ranking_pdf(
         pdf_path,
@@ -517,6 +583,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         {t: info.name for t, info in teams.items()},
         colors,
         subtitle=f"Đoạn video dài {mmss(float(table['time_s'].max() - table['time_s'].min()))}",
+        events=result.events,
+        score=_score_line(events, names, {t: info.name for t, info in teams.items()}),
     )
     print("player".rjust(16), " team  min  dist m  m/min  max km/h   det")
     for s in result.players:
@@ -535,6 +603,28 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _video_events(root: Path) -> list[Event] | None:
+    """The events of the video in session folder `root`, reviewed; None before 'events'."""
+    from pitch_eye.analytics.events import reviewed_events
+
+    session = Session(root)
+    if not session.events.is_file():
+        print(f"{session.events} not found: no passes, shots or goals (run 'pitch-eye events')")
+        return None
+    return reviewed_events(session.events, session.events_review)
+
+
+def _score_line(events: list[Event] | None, names: Names, labels: dict[int, str]) -> str:
+    from pitch_eye.analytics.events import team_goals
+
+    if events is None:
+        return ""
+    goals = team_goals(events)
+    return "Tỉ số: " + " – ".join(  # noqa: RUF001 (an en dash: a score)
+        f"{names.team(t, label)} {goals.get(t, 0)}" for t, label in labels.items()
+    )
+
+
 def _cmd_day(args: argparse.Namespace) -> int:
     day = args.day
     if day is None:
@@ -549,6 +639,7 @@ def _cmd_day(args: argparse.Namespace) -> int:
 def _write_day(day: str) -> None:
     """Totals of every cleaned video of a day -> outputs/<day>/analysis."""
     from pitch_eye.analytics.day import DayPart, combine_day
+    from pitch_eye.analytics.events import renumber
     from pitch_eye.analytics.names import Names, load_names
     from pitch_eye.analytics.pdf import mmss, write_ranking_pdf
     from pitch_eye.analytics.report import TeamInfo, analyze
@@ -570,6 +661,22 @@ def _write_day(day: str) -> None:
             )
         )
     combined = combine_day(parts)
+    per_video = [_video_events(s.root) for s in sessions]
+    events: list[Event] | None = None
+    if all(e is not None for e in per_video):
+        events = [
+            e
+            for found, players, team_map, offset in zip(
+                per_video,
+                combined.player_of_part,
+                combined.team_of_part,
+                combined.offsets,
+                strict=True,
+            )
+            for e in renumber(found or [], players, team_map, offset)
+        ]
+    else:
+        print("Some videos have no events.csv: the day's report leaves passes and goals out")
     first = sessions[0]
     template = (
         load_calibration(first.calibration).template
@@ -582,7 +689,7 @@ def _write_day(day: str) -> None:
         int(t["team"]): TeamInfo(f"{t['color']} bib", colors[int(t["team"])]) for t in meta["teams"]
     }
     out = sessions[0].root.parent / "analysis"
-    result = analyze(combined.table, template, teams, out, names=combined.names)
+    result = analyze(combined.table, template, teams, out, names=combined.names, events=events)
     pdf_path = out / "ranking.pdf"
     lengths = zip(sessions, combined.seconds, strict=True)
     videos = ", ".join(f"{s.root.name} ({mmss(length)})" for s, length in lengths)
@@ -594,6 +701,8 @@ def _write_day(day: str) -> None:
         colors,
         title=f"Thống kê ngày {day[6:]}/{day[4:6]}/{day[:4]}",
         subtitle=f"{len(sessions)} video, tổng {mmss(sum(combined.seconds))}: {videos}",
+        events=result.events,
+        score=_score_line(events, combined.names, {t: info.name for t, info in teams.items()}),
     )
     print(f"Day {day}: {len(sessions)} videos, {len(result.players)} players")
     print("player".rjust(16), " team  min  dist m  m/min  max km/h")
@@ -613,8 +722,19 @@ def _cmd_render(args: argparse.Namespace) -> int:
     calib = load_calibration(args.calibration)
     table = TrackTable.read_csv(args.tracks)
     team_colors = _team_colors(_clean_meta(args.tracks))
+    ball_path = args.tracks.parent / "ball.csv"
+    ball = TrackTable.read_csv(ball_path) if ball_path.is_file() else None
+    if ball is not None:
+        print(f"Drawing the ball from {ball_path}")
     t0 = time.perf_counter()
-    n = render_video(args.video, table, calib.template, args.out, team_marks_factory(team_colors))
+    n = render_video(
+        args.video,
+        table,
+        calib.template,
+        args.out,
+        team_marks_factory(team_colors),
+        ball=ball,
+    )
     print(f"Rendered {n} frames in {time.perf_counter() - t0:.0f}s -> {args.out}")
     return 0
 
@@ -686,6 +806,37 @@ def _build_parser() -> argparse.ArgumentParser:
     p_det.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
     p_det.add_argument("--conf", type=float, default=0.1, help="Min detection confidence")
     p_det.set_defaults(func=_cmd_detect)
+
+    p_ball = sub.add_parser(
+        "detect-ball",
+        help="Run YOLO for the ball only, save every candidate on the pitch",
+        parents=[with_session],
+    )
+    p_ball.add_argument("video", type=Path, nargs="?")
+    p_ball.add_argument("--calibration", type=Path)
+    p_ball.add_argument("--weights", type=Path, default=Path("weights/yolo26m.pt"))
+    p_ball.add_argument("-o", "--out", type=Path)
+    p_ball.add_argument("--start", type=float, default=0.0, help="Start time (s)")
+    p_ball.add_argument("--end", type=float, default=None, help="End time (s)")
+    p_ball.add_argument("--stride", type=int, default=1, help="Process every N-th frame")
+    p_ball.add_argument("--imgsz", type=int, default=1920, help="YOLO inference size")
+    p_ball.add_argument(
+        "--conf", type=float, default=0.05, help="Min confidence (low: tracking decides)"
+    )
+    p_ball.set_defaults(func=_cmd_detect_ball)
+
+    p_evt = sub.add_parser(
+        "events",
+        help="Ball path, then passes, shots, goals, assists and tackles from it",
+        parents=[with_session],
+    )
+    p_evt.add_argument("--calibration", type=Path)
+    p_evt.add_argument("--balls", type=Path, help="Ball candidates (detect-ball)")
+    p_evt.add_argument("--detections", type=Path, help="People (detect)")
+    p_evt.add_argument("--tracks", type=Path, help="Cleaned tracks (clean)")
+    p_evt.add_argument("--ball-out", type=Path)
+    p_evt.add_argument("-o", "--out", type=Path)
+    p_evt.set_defaults(func=_cmd_events)
 
     p_trk = sub.add_parser(
         "track",
@@ -802,7 +953,16 @@ _SESSION_PATHS: dict[str, dict[str, str]] = {
     "calibrate": {"out": "calibration"},
     "refit": {"calibration": "calibration"},
     "detect": {"calibration": "calibration", "out": "detections"},
+    "detect-ball": {"calibration": "calibration", "out": "balls", "video": "video"},
     "track": {"detections": "detections", "calibration": "calibration", "out": "tracks"},
+    "events": {
+        "calibration": "calibration",
+        "balls": "balls",
+        "detections": "detections",
+        "tracks": "tracks_clean",
+        "ball_out": "ball",
+        "out": "events",
+    },
     "clean": {
         "tracks": "tracks",
         "out": "tracks_clean",

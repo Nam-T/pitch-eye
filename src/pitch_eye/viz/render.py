@@ -16,6 +16,26 @@ from pitch_eye.viz.annotate import Color, Marks, compose_frame
 
 NO_TEAM_COLOR: Color = (255, 255, 255)
 UNSURE_COLOR: Color = (150, 150, 150)
+BALL_COLOR: Color = (0, 255, 255)
+BALL_BOX_PX = 14.0  # half size of the box drawn around the ball
+
+
+def with_ball(marks: Marks, ball: TrackTable) -> Marks:
+    """`marks` plus the ball (one row of `ball.csv`, or none): a yellow box labelled 'o';
+    a position interpolated across a gap is a hollow dot on the radar only."""
+    if len(ball) == 0:
+        return marks
+    x, y = float(ball["x_px"][0]), float(ball["y_px"][0])
+    filled = bool(np.nan_to_num(ball["filled"][0]) > 0)
+    return Marks(
+        xyxy=np.vstack(
+            [marks.xyxy, [[x - BALL_BOX_PX, y - BALL_BOX_PX, x + BALL_BOX_PX, y + BALL_BOX_PX]]]
+        ),
+        pitch_xy=np.vstack([marks.pitch_xy, [[ball["x_m"][0], ball["y_m"][0]]]]),
+        labels=[*marks.labels, "o"],
+        colors=[*marks.colors, BALL_COLOR],
+        estimated=np.append(marks.is_estimated(), filled),
+    )
 
 
 def team_marks_factory(
@@ -62,14 +82,19 @@ def render_video(
     make_marks: Callable[[TrackTable], Marks],
     *,
     out_width: int = 1920,
+    ball: TrackTable | None = None,
 ) -> int:
-    """Draw every frame that has rows in `table`; returns the number of frames written."""
+    """Draw every frame that has rows in `table` (and the ball, if given); returns the
+    number of frames written."""
     frames = table["frame"].astype(np.int64)
     if len(frames) == 0:
         raise ValueError("Track table is empty: nothing to render")
     order = np.argsort(frames, kind="stable")
     unique, starts = np.unique(frames[order], return_index=True)
     rows_by_frame = dict(zip(unique.tolist(), np.split(order, starts[1:]), strict=True))
+    ball_row: dict[int, int] = {}
+    if ball is not None:
+        ball_row = {int(f): i for i, f in enumerate(ball["frame"])}
 
     info = probe(video)
     first, last = int(unique[0]), int(unique[-1])
@@ -85,9 +110,12 @@ def render_video(
             selected = np.zeros(len(table), dtype=bool)
             if idx is not None:
                 selected[idx] = True
-            img = compose_frame(
-                frame.image, template, make_marks(table.filter(selected)), out_width=out_width
-            )
+            marks = make_marks(table.filter(selected))
+            if ball is not None and frame.index in ball_row:
+                one = np.zeros(len(ball), dtype=bool)
+                one[ball_row[frame.index]] = True
+                marks = with_ball(marks, ball.filter(one))
+            img = compose_frame(frame.image, template, marks, out_width=out_width)
             if writer is None:
                 h, w = img.shape[:2]
                 writer = cv2.VideoWriter(

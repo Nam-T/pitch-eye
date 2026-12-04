@@ -52,6 +52,56 @@ flowchart LR
 - Teams are numbered as in the first video, matched by bib colour.
 - Distance and minutes are sums over the videos, top speed the best of them; nothing runs across the gap between two videos. 20261117: totals equal the sum of the two videos for all 16 players.
 
+## Ball and match events (`detect-ball`, `events`)
+
+```bash
+uv run pitch-eye detect-ball        # YOLO "sports ball" boxes, low confidence (~35 min / 9 min video) -> balls.npz
+uv run pitch-eye events             # ball path -> ball.csv; passes, shots, goals, tackles -> events.csv
+uv run pitch-eye render             # draws the ball too once ball.csv exists
+uv run pitch-eye analyze            # adds the score, goals and each player's counts to report.html / ranking.pdf
+```
+
+```mermaid
+flowchart LR
+  A[balls.npz: every ball-like box] --> B[drop still objects, boxes the wrong size, boxes on a shirt]
+  B --> C[ball path: best chain of candidates frame to frame]
+  C --> D[possessions: ball at a player's feet]
+  D --> E[passes / shots / tackles: who has it next]
+  C --> F[kick-offs: ball resting on the centre spot]
+  F --> G[goals: last time out of sight near the goal before it]
+  E --> H[events.csv]
+  G --> H
+  H --> I[events_review.json: corrections after checking on video]
+  I --> J[analyze / day]
+```
+
+**Ball path** (`tracking/ball.py`). YOLO calls shoes, heads and cones a ball too, so every candidate is kept (confidence ≥ 0.05) and the path is chosen from how candidates move: something lying in the same 0.5m cell for 10s or more is not the ball; a box much larger or smaller than a ball at that spot on the pitch is not either (real balls are 1.3–2.2× the expected size because of motion blur, kept: 0.9–3.5); one in the top 70% of a player's box is on a shirt. The path is then the cheapest chain through the rest (cost per metre moved, per frame without the ball, per jump), gaps up to 0.5s filled (`filled` = 1).
+
+**Events** (`analytics/events.py`). A player has the ball while it is within 1.2m of their feet for 0.15s or more. Between two possessions:
+
+| The ball goes | Event |
+|---|---|
+| to a teammate | completed pass |
+| from within 22m of the other goal: fast toward its mouth, or to its keeper (a save), or out over its end line within 2.5s | shot (on target: a goal or a save; off target: wide) |
+| to an opponent 3m or more away, or off the pitch | missed pass |
+| to an opponent closer than 3m | tackle won by the opponent (back and forth within 0.6s: one duel) |
+
+The goalkeepers wear no bib: each joins the team they roll the ball out to more (two keepers: on different teams).
+
+**Goals.** The right goal (x = 50) projects beyond the right edge of the picture: a goal there is never seen going in. Goals are read from kick-offs instead: the ball resting ≥ 2s on the centre spot (not at the start of the video) means the team kicking off just conceded. The goal went in when the ball was last lost from sight (≥ 1.5s) near the conceded goal before that kick-off; if the ball was seen only by the net between two such gaps, it was being fetched and the earlier gap is the goal. The scorer is the last player to have had the ball before that, if they are on the scoring team; if the other team had it last, nobody is named (`player = -1`, "không rõ" in the report). The assist goes to the teammate whose pass started the scorer's possession. Passes and tackles between the goal and the kick-off are dropped. `seen` says whether the ball was seen entering the goal.
+
+**Checking.** Each event has a key (`"83.4 pass 480"`, time, kind, player). After checking on video, corrections go in `events_review.json` in the session:
+
+```json
+{"drop": ["83.4 pass 480"],
+ "set": {"287.8 goal -1": {"player": 803}},
+ "add": [{"time_s": 301.0, "kind": "shot", "outcome": "off_target", "player": 234, "team": 0}]}
+```
+
+`analyze` and `day` read the reviewed events; a key that matches no event is an error, not silently ignored.
+
+**How good it is.** Chapter 6 of 20261117 (8:52), checked on video by sample: goals all three found from kick-offs (two scorers named, one unseen); 9 of 12 completed passes and 9–10 of 11 missed passes right; tackles were double-counted before duels were merged (5 of 10 right), now 3–4 per video. Chapter 5 (12 of each checked): 10 completed passes, 8–9 missed passes and 7 tackles right; most errors are tackles in a crowd (who took the ball is unclear) and a tackle read as an intercepted pass. Counts per player are good for comparing who passes and wins the ball a lot, not for single plays. Shots other than goals are found from saves and balls out over the end line only: a shot blocked by a defender counts as a lost ball, and shots toward the right goal that leave the picture are mostly missed. Possessions near the camera are lost when a player's box is cut by the bottom edge.
+
 ## Metrics (`stats.py`)
 - **Time on the pitch**: sum of consecutive steps (rows at most 0.2s apart). Filled frames (`filled` > 0) count: the player is still playing.
 - **Distance**: length of the smoothed path. The part covered during frames without a detection is reported separately (`inferred_distance_m`). An inferred path is shorter than the real one, so distance is **under**-counted, never over-counted.
@@ -66,6 +116,6 @@ Only the 6 bib-wearing players of each team are used. Goalkeepers wear no bib, s
 Outfield players who played the full 2 minutes: 151–239m, i.e. 70–112 m/min. Goalkeepers: 79–95m. Top speed 13–25 km/h. Detected share 62–100%: the lowest is red player 1 (62%), who often runs into the blind spot below the camera.
 
 ## Limitations
-- Possession is not known yet: team shape is not split into attacking / defending phases.
-- Goalkeepers are not assigned to a team yet (this needs to know which team defends which goal, and whether teams switch ends at half time).
+- Team shape is not split into attacking / defending phases yet (possession is now known, see above).
+- Goalkeepers are put in a team for events only (by whom they pass to); distances and team shape still list them apart.
 - In a 90-minute video with a change of ends at half time, heatmaps and average positions should be split by half.

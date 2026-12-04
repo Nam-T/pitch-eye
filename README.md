@@ -23,6 +23,7 @@ flowchart LR
   C --> D[Player/ball detection]
   D --> E[Tracking + IDs]
   E --> F[Heatmaps, speed, team shape]
+  E --> G[Passes, shots, goals, tackles]
 ```
 
 ## Getting started
@@ -33,6 +34,8 @@ uv run pitch-eye calibrate path/to/video.MP4 --at 10 --date 20261011  # opens se
 uv run pitch-eye detect path/to/video.MP4                    # YOLO -> outputs/<date>/<video>/detections.npz
 uv run pitch-eye track                                       # team-aware tracking -> tracks.csv
 uv run pitch-eye clean                                       # join fragments into players, see docs/en/stitching.md
+uv run pitch-eye detect-ball                                 # ball candidates -> balls.npz
+uv run pitch-eye events                                      # ball path; passes, shots, goals, tackles, see docs/en/analytics.md
 uv run pitch-eye render                                      # draw the results on the video
 uv run pitch-eye analyze                                     # distance, speed, heatmaps, PDF ranking
 uv run pitch-eye day 20261117                                # day totals over its videos (also after analyze)

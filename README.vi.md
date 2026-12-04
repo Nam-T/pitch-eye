@@ -23,6 +23,7 @@ flowchart LR
   C --> D[Detect cầu thủ/bóng]
   D --> E[Tracking + ID]
   E --> F[Heatmap, tốc độ, đội hình]
+  E --> G[Chuyền, sút, bàn thắng, tắc bóng]
 ```
 
 ## Bắt đầu
@@ -33,6 +34,8 @@ uv run pitch-eye calibrate path/to/video.MP4 --at 10 --date 20261011  # mở phi
 uv run pitch-eye detect path/to/video.MP4                    # YOLO -> outputs/<ngày>/<tên video>/detections.npz
 uv run pitch-eye track                                       # track theo đội -> tracks.csv
 uv run pitch-eye clean                                       # nối thành từng cầu thủ, xem docs/vi/stitching.md
+uv run pitch-eye detect-ball                                 # ứng viên bóng -> balls.npz
+uv run pitch-eye events                                      # đường bóng; chuyền, sút, bàn thắng, tắc bóng, xem docs/vi/analytics.md
 uv run pitch-eye render                                      # vẽ kết quả lên video
 uv run pitch-eye analyze                                     # quãng đường, tốc độ, heatmap, PDF xếp hạng
 uv run pitch-eye day 20261117                                # tổng hợp cả ngày qua các video (cũng tự chạy sau analyze)

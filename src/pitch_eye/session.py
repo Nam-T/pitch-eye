@@ -11,6 +11,9 @@ analysis:
           session.json              the source video's path and the match day
           calibration.json (+ previews)
           detections.npz
+          balls.npz                 ball candidates (detect-ball)
+          ball.csv, events.csv      ball path, passes / shots / goals / tackles (events)
+          events_review.json        corrections after checking events on video
           tracks.csv
           tracks_clean.csv, tracks_clean.meta.json, tracks_clean.mp4
           names.json                player names (real names: never committed)
@@ -65,6 +68,22 @@ class Session:
         return self.root / "detections.npz"
 
     @property
+    def balls(self) -> Path:
+        return self.root / "balls.npz"
+
+    @property
+    def ball(self) -> Path:
+        return self.root / "ball.csv"
+
+    @property
+    def events(self) -> Path:
+        return self.root / "events.csv"
+
+    @property
+    def events_review(self) -> Path:
+        return self.root / "events_review.json"
+
+    @property
     def tracks(self) -> Path:
         return self.root / "tracks.csv"
 
@@ -108,8 +127,10 @@ class Session:
         steps = {
             "calibrate": self.calibration,
             "detect": self.detections,
+            "detect-ball": self.balls,
             "track": self.tracks,
             "clean": self.tracks_clean,
+            "events": self.events,
             "render": self.video_out,
             "analyze": self.analysis / "players.csv",
         }

@@ -52,6 +52,56 @@ flowchart LR
 - Đội đánh số theo video đầu tiên, ghép theo màu bib.
 - Quãng đường và số phút là tổng các video, tốc độ max là lớn nhất trong các video; không có gì chạy qua khoảng giữa hai video. 20261117: tổng bằng đúng hai video cộng lại cho cả 16 người.
 
+## Bóng và sự kiện trận (`detect-ball`, `events`)
+
+```bash
+uv run pitch-eye detect-ball        # YOLO box "sports ball", confidence thấp (~35 phút / video 9 phút) -> balls.npz
+uv run pitch-eye events             # đường bóng -> ball.csv; chuyền, sút, bàn, tắc bóng -> events.csv
+uv run pitch-eye render             # có ball.csv thì vẽ cả bóng
+uv run pitch-eye analyze            # thêm tỉ số, bàn thắng và số liệu từng người vào report.html / ranking.pdf
+```
+
+```mermaid
+flowchart LR
+  A[balls.npz: mọi box giống bóng] --> B[bỏ vật đứng yên, box sai cỡ, box trên áo]
+  B --> C[đường bóng: chuỗi ứng viên tốt nhất qua các frame]
+  C --> D[giữ bóng: bóng ở chân cầu thủ]
+  D --> E[chuyền / sút / tắc bóng: ai có bóng tiếp theo]
+  C --> F[giao bóng: bóng nằm yên ở chấm giữa sân]
+  F --> G[bàn thắng: lần cuối bóng khuất gần khung thành trước đó]
+  E --> H[events.csv]
+  G --> H
+  H --> I[events_review.json: sửa sau khi xem video]
+  I --> J[analyze / day]
+```
+
+**Đường bóng** (`tracking/ball.py`). YOLO gọi cả giày, đầu, cọc là bóng, nên giữ mọi ứng viên (confidence ≥ 0.05) rồi chọn đường đi theo cách ứng viên di chuyển: vật nằm cùng một ô 0.5m từ 10s trở lên không phải bóng; box to hoặc nhỏ hơn nhiều so với cỡ bóng ở vị trí đó cũng không (bóng thật to gấp 1.3–2.2 lần cỡ dự kiến do nhòe chuyển động, giữ khoảng 0.9–3.5); box nằm ở 70% phía trên box cầu thủ là trên áo. Đường bóng là chuỗi rẻ nhất qua các ứng viên còn lại (tính phí theo mét di chuyển, theo frame không có bóng, theo cú nhảy), khoảng trống đến 0.5s được nội suy (`filled` = 1).
+
+**Sự kiện** (`analytics/events.py`). Cầu thủ có bóng khi bóng cách chân họ trong 1.2m, từ 0.15s trở lên. Giữa hai lần giữ bóng:
+
+| Bóng đi | Sự kiện |
+|---|---|
+| tới đồng đội | chuyền chuẩn |
+| từ trong 22m trước khung thành đối phương: bay nhanh về phía khung, hoặc tới thủ môn đội đó (cứu thua), hoặc ra qua đường biên ngang bên đó trong 2.5s | sút (trúng đích: bàn thắng hoặc thủ môn bắt; trượt: chệch khung) |
+| tới đối thủ cách từ 3m, hoặc ra ngoài sân | chuyền trượt |
+| tới đối thủ cách dưới 3m | đối thủ tắc bóng thành công (giành qua lại trong 0.6s: một pha tranh chấp) |
+
+Thủ môn không mặc bib: mỗi người vào đội mà họ phát bóng cho nhiều hơn (hai thủ môn thì ở hai đội khác nhau).
+
+**Bàn thắng.** Khung thành phải (x = 50) nằm ngoài mép phải khung hình: bàn ở đó không bao giờ thấy bóng vào. Bàn thắng được suy ra từ giao bóng: bóng nằm yên ≥ 2s ở chấm giữa sân (không phải đầu video) nghĩa là đội giao bóng vừa thủng lưới. Bóng vào lưới lúc nó khuất lần cuối (≥ 1.5s) gần khung thành đó trước lần giao bóng; nếu giữa hai lần khuất bóng chỉ được thấy cạnh lưới thì đó là lúc nhặt bóng, lần khuất trước mới là bàn thắng. Người ghi bàn là người cuối cùng có bóng trước đó, nếu thuộc đội ghi bàn; nếu đội kia chạm bóng cuối thì không ghi tên (`player = -1`, "không rõ" trong báo cáo). Kiến tạo là đồng đội chuyền bóng mở đầu lần giữ bóng của người ghi. Chuyền và tắc bóng từ lúc bàn thắng đến lúc giao bóng bị bỏ (bóng chết). `seen` cho biết có thấy bóng vào lưới không.
+
+**Kiểm tra.** Mỗi sự kiện có khóa (`"83.4 pass 480"`: thời gian, loại, cầu thủ). Sau khi xem video, ghi phần sửa vào `events_review.json` trong phiên:
+
+```json
+{"drop": ["83.4 pass 480"],
+ "set": {"287.8 goal -1": {"player": 803}},
+ "add": [{"time_s": 301.0, "kind": "shot", "outcome": "off_target", "player": 234, "team": 0}]}
+```
+
+`analyze` và `day` đọc sự kiện đã sửa; khóa không khớp sự kiện nào thì báo lỗi, không lặng lẽ bỏ qua.
+
+**Độ chính xác.** Chương 6 ngày 20261117 (8:52), kiểm tra theo mẫu trên video: tìm đủ ba bàn từ giao bóng (hai bàn có tên người ghi, một bàn bóng khuất); đúng 9/12 pha chuyền chuẩn và 9–10/11 pha chuyền trượt; tắc bóng từng bị đếm trùng trước khi gộp pha tranh chấp (đúng 5/10), nay còn 3–4 pha mỗi video. Chương 5 (kiểm tra 12 pha mỗi loại): đúng 10 pha chuyền chuẩn, 8–9 pha chuyền trượt và 7 pha tắc bóng; sai chủ yếu ở tắc bóng giữa đám đông (không rõ ai lấy được bóng) và tắc bóng bị đọc thành chuyền bị cắt. Số liệu từng người dùng để so ai chuyền / giành bóng nhiều, không dùng để soi từng pha. Cú sút ngoài bàn thắng chỉ tìm được qua pha thủ môn bắt và bóng ra biên ngang: cú sút bị hậu vệ chặn tính là mất bóng, cú sút về khung phải bay ra khỏi hình phần lớn bị sót. Cầu thủ sát camera bị mép dưới cắt box nên lần giữ bóng ở đó hay bị mất.
+
 ## Các số đo (`stats.py`)
 - **Thời gian trên sân**: tổng các bước liên tục (hai hàng cách nhau <= 0.2s). Tính cả frame được điền (`filled` > 0): người đó vẫn đang đá.
 - **Quãng đường**: tổng độ dài đường đi đã làm mượt. Phần đi qua frame không detect được ghi riêng (`inferred_distance_m`). Đường suy ra ngắn hơn đường thật, nên quãng đường bị tính **thiếu** chứ không thừa.
@@ -66,6 +116,6 @@ Chỉ tính 6 người mặc bib của mỗi đội. Thủ môn không mặc bib
 Cầu thủ đá cả 2 phút: 151–239m, tức 70–112 m/phút. Thủ môn: 79–95m. Tốc độ max 13–25 km/h. Tỉ lệ được detect 62–100%: thấp nhất là cầu thủ đỏ 1 (62%), người hay chạy vào điểm mù dưới chân camera.
 
 ## Giới hạn
-- Chưa biết đội nào giữ bóng: chưa tách đội hình khi tấn công / phòng ngự.
-- Thủ môn chưa được gán đội (cần biết đội nào giữ khung thành nào; hai đội có đổi sân giữa hiệp không).
+- Chưa tách đội hình khi tấn công / phòng ngự (đã biết ai giữ bóng, xem ở trên).
+- Thủ môn chỉ được gán đội cho phần sự kiện (theo người họ chuyền cho); quãng đường và đội hình vẫn tách riêng.
 - Video 90 phút có đổi sân giữa hiệp: heatmap và vị trí trung bình nên tách theo hiệp.

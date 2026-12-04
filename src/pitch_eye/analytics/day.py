@@ -42,6 +42,8 @@ class Day:
     team_of_part: list[dict[int, int]]  # per part: its team -> the day's team
     player_of_part: list[dict[int, int]]  # per part: its player -> the day's player
     seconds: list[float] = field(default_factory=list)  # length of each part
+    # per part: add to its video's time to get the day's (its events go on this clock)
+    offsets: list[float] = field(default_factory=list)
 
 
 def combine_day(parts: list[DayPart]) -> Day:
@@ -57,6 +59,7 @@ def combine_day(parts: list[DayPart]) -> Day:
     team_maps: list[dict[int, int]] = []
     player_maps: list[dict[int, int]] = []
     lengths: list[float] = []
+    offsets: list[float] = []
     offset_s, offset_frame = 0.0, 0
     fresh = max((int(p.table["player_track"].max()) for p in parts if len(p.table)), default=0) + 1
     for i, part in enumerate(parts):
@@ -94,6 +97,7 @@ def combine_day(parts: list[DayPart]) -> Day:
         team_col = table["team"].astype(np.int64)
         new_cols = dict(table.columns)
         new_cols["time_s"] = t - start + offset_s
+        offsets.append(offset_s - start)
         new_cols["frame"] = (frame - frame.min() + offset_frame).astype(np.float64)
         new_cols["player_track"] = np.array([player_map[int(p)] for p in players], dtype=np.float64)
         new_cols["team"] = np.array(
@@ -109,4 +113,4 @@ def combine_day(parts: list[DayPart]) -> Day:
         lengths.append(length)
     shared = set.intersection(*(set(c) for c in (p.table.columns for p in parts)))
     table = TrackTable({k: np.concatenate(v) for k, v in columns.items() if k in shared})
-    return Day(table, Names(names_out, teams_out), team_maps, player_maps, lengths)
+    return Day(table, Names(names_out, teams_out), team_maps, player_maps, lengths, offsets)

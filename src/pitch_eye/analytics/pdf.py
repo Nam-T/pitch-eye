@@ -8,7 +8,7 @@ those glyphs (ReportLab's built-in fonts have none): the first one found in
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
+from pitch_eye.analytics.events import EventCounts
 from pitch_eye.analytics.names import Names
 from pitch_eye.analytics.stats import PlayerStats
 from pitch_eye.viz.annotate import Color
@@ -80,6 +81,8 @@ def write_ranking_pdf(
     *,
     title: str = "Thống kê trận đấu",
     subtitle: str = "",
+    events: dict[int, EventCounts] | None = None,
+    score: str = "",
 ) -> None:
     regular, bold = _register_fonts()
     base = ParagraphStyle("base", fontName=regular, fontSize=9.5, leading=13)
@@ -122,6 +125,8 @@ def write_ranking_pdf(
     story: list[Flowable] = [Paragraph(title, h1)]
     if subtitle:
         story.append(Paragraph(subtitle, note))
+    if score:
+        story.append(Paragraph(score, h2))
     story += [
         Spacer(1, 4 * mm),
         Paragraph("1. Quãng đường di chuyển", h2),
@@ -153,6 +158,10 @@ def write_ranking_pdf(
             bold,
             widths=[10, 44, 18, 22, 36, 22, 26],
         ),
+    ]
+    if events is not None:
+        story += _ball_section(stats, events, names, team_name, team_colors, regular, bold, h2)
+    story += [
         Spacer(1, 4 * mm),
         Paragraph(
             "Phút thi đấu (phút:giây): thời gian cầu thủ có mặt trên sân trong đoạn video. "
@@ -163,6 +172,18 @@ def write_ranking_pdf(
             "trung bình tốt nhất trong 1 giây, trên đoạn camera thấy rõ cầu thủ.",
             note,
         ),
+    ]
+    if events is not None:
+        story.append(
+            Paragraph(
+                "Bàn thắng suy ra từ lần giao bóng giữa sân sau đó; khung thành bên phải nằm "
+                "ngoài hình nên bàn ở đó không thấy bóng vào. Chuyền, sút, tắc bóng do máy đếm "
+                "từ đường đi của bóng, đã kiểm tra theo mẫu, có thể sai vài pha. Sút trúng gồm "
+                "bàn thắng và pha thủ môn bắt được.",
+                note,
+            )
+        )
+    story += [
         Paragraph(f"Tạo bởi pitch-eye ngày {date.today():%d/%m/%Y}.", note),
     ]
     doc = SimpleDocTemplate(
@@ -175,6 +196,70 @@ def write_ranking_pdf(
         title=title,
     )
     doc.build(story)
+
+
+def _ball_section(
+    stats: Sequence[PlayerStats],
+    events: dict[int, EventCounts],
+    names: Names,
+    team_name: Callable[[int], str],
+    team_colors: dict[int, Color],
+    regular: str,
+    bold: str,
+    h2: ParagraphStyle,
+) -> list[Flowable]:
+    def counts(s: PlayerStats) -> EventCounts:
+        return events.get(s.player, EventCounts())
+
+    ranked = sorted(
+        stats,
+        key=lambda s: (
+            -counts(s).goals,
+            -counts(s).assists,
+            -counts(s).passes_complete,
+            -counts(s).tackles,
+            s.player,
+        ),
+    )
+    rows = []
+    for i, s in enumerate(ranked, 1):
+        c = counts(s)
+        rows.append(
+            [
+                str(i),
+                names.player(s.player, s.team),
+                team_name(s.team),
+                mmss(s.time_on_pitch_s),
+                str(c.goals),
+                str(c.assists),
+                f"{c.passes_complete}/{c.passes_complete + c.passes_missed}",
+                f"{c.shots_on}/{c.shots_on + c.shots_off}",
+                str(c.tackles),
+            ]
+        )
+    return [
+        Spacer(1, 3 * mm),
+        Paragraph("3. Bàn thắng, kiến tạo, chuyền, sút, tắc bóng", h2),
+        _table(
+            [
+                "#",
+                "Cầu thủ",
+                "Đội",
+                "Phút thi đấu",
+                "Bàn",
+                "Kiến tạo",
+                "Chuyền chuẩn / tổng",
+                "Sút trúng / tổng",
+                "Tắc bóng",
+            ],
+            rows,
+            [s.team for s in ranked],
+            team_colors,
+            regular,
+            bold,
+            widths=[10, 44, 18, 22, 14, 16, 24, 20, 16],
+        ),
+    ]
 
 
 def _table(
