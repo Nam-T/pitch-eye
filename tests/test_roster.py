@@ -6,6 +6,7 @@ from pitch_eye.tracking.roster import (
     Carried,
     RosterConfig,
     Substitution,
+    _End,
     _Node,
     _Path,
     _repair,
@@ -282,6 +283,10 @@ def test_someone_new_is_not_merged_into_a_known_player() -> None:
     assert player[3] not in (803, 12)
 
 
+KICK_OFF = _End(-np.inf, 0.0, 2.0, False)
+FULL_TIME = _End(np.inf, 30.0, 2.0, False)
+
+
 def _node(track: int, t0: float, t1: float, known: int | None) -> _Node:
     here = np.array([10.0, 10.0])
     return _Node(track, t0, t1, here, here, None, known)
@@ -294,9 +299,47 @@ def test_repair_swaps_back_a_stretch_reached_through_unlabelled_pieces() -> None
     b1, y, b2 = _node(4, 0, 10, 12), _node(5, 11, 15, None), _node(6, 16, 30, 12)
     anchor_a, anchor_b = _node(-803, -1, 0, 803), _node(-12, -1, 0, 12)
     paths = [
-        _Path([a1, x, b2], False, False, anchor_a, None, -1),
-        _Path([b1, y, a2], False, False, anchor_b, None, -1),
+        _Path([a1, x, b2], KICK_OFF, FULL_TIME, anchor_a),
+        _Path([b1, y, a2], KICK_OFF, FULL_TIME, anchor_b),
     ]
     fixed = _repair(paths, RosterConfig(60.0, 2))
     labelled = [[n.track for n in p.nodes if n.known is not None] for p in fixed]
     assert labelled == [[1, 3], [4, 6]]  # x and y look alike: either may go either way
+
+
+def test_repair_moves_who_went_off_with_the_tail() -> None:
+    # Two carried players; one goes off at a substitution around 20s. The cover sent the
+    # wrong one off: b's path ran on through an unlabelled piece (y) into a's pieces,
+    # and a's path stopped early. Swapping the tails also swaps who went off.
+    sub_end = _End(35.0, 20.0, 15.0, True)
+    a1, a2, a3 = _node(1, 0, 8, 803), _node(2, 27, 40, 803), _node(3, 41, 60, 803)
+    b1 = _node(4, 0, 18, None)
+    anchor_a, anchor_b = _node(-803, -1, 0, 803), _node(-12, -1, 0, 12)
+    end = _End(np.inf, 60.0, 2.0, False)
+    paths = [
+        _Path([a1], KICK_OFF, sub_end, anchor_a),
+        _Path([b1, a2, a3], KICK_OFF, end, anchor_b),
+    ]
+    fixed = _repair(paths, RosterConfig(60.0, 2))
+    assert [n.track for n in fixed[0].nodes] == [1, 2, 3] and not fixed[0].went_off
+    assert [n.track for n in fixed[1].nodes] == [4] and fixed[1].went_off
+
+
+def test_repair_can_change_the_first_piece_of_a_substitute() -> None:
+    # A returning player (13) came on at ~320s, but their path began on a piece of a
+    # carried player (803) whose own path had gone off; the substitute's own pieces sit
+    # on a third path. The first pieces move too, as long as they fit the source.
+    come_on = _End(305.0, 320.0, 15.0, True, 13)
+    go_off = _End(335.0, 320.0, 15.0, True)
+    end = _End(np.inf, 400.0, 2.0, False)
+    anchor_a, anchor_c = _node(-803, -1, 0, 803), _node(-742, -1, 0, 742)
+    a1, a2 = _node(1, 0, 300, 803), _node(2, 330, 400, 803)
+    c1, c2 = _node(3, 0, 290, 742), _node(4, 318, 400, 13)
+    paths = [
+        _Path([a1], KICK_OFF, go_off, anchor_a),
+        _Path([c1, c2], KICK_OFF, end, anchor_c),
+        _Path([a2], come_on, end, None),
+    ]
+    fixed = _repair(paths, RosterConfig(400.0, 2))
+    by_label = {p.label: [n.track for n in p.nodes] for p in fixed}
+    assert by_label == {803: [1, 2], 742: [3], 13: [4]}
