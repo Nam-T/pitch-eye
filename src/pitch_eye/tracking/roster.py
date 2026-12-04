@@ -43,7 +43,7 @@ to a look-alike teammate (sample 20261117, third chapter: two yellow players wit
 shorts, and two with white sleeves, crossed at 15s and 316s).
 
 Even with labels, a path can drift through pieces that have none (too few crops, or a
-player who took a jacket off): the cover only sees pairs. So the paths are then repaired
+substitute nobody named): the cover only sees pairs. So the paths are then repaired
 as wholes (`_repair`): a stretch of one path is swapped with the matching stretch of
 another of its group whenever that lowers their total cost, links plus `mismatch_cost`
 for every labelled piece on the path of someone else (sample 20261117, fourth chapter:
