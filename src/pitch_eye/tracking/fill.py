@@ -12,6 +12,11 @@ distance, heatmap, team shape), so `fill_gaps` adds a row on every missing frame
   the pitch (no substitute had come on yet, `on_pitch_until_s`): the nearest known
   position is held (`filled = 2`). Where they really were is unknown.
 
+With a closed roster the stints of each player are known (`on_pitch`): each stint is
+filled on its own, from its own sightings, and nothing is filled between two stints (a
+player off the pitch for three minutes was not running in a straight line meanwhile;
+sample 20261117, fifth chapter).
+
 Not filled: a long gap that starts and ends at a line (the player went off, for water),
 and tracks whose team is still unsure (boxes around two players). Image boxes are left
 empty on filled rows: they are positions on the pitch, not detections.
@@ -41,9 +46,9 @@ class FillConfig:
     # `on_pitch_until_s` is not held back to kick-off).
     team_size: int = 6
     no_bib_size: int = 2
-    # Per player, when they are known to be on the pitch (closed roster with substitutions,
-    # `roster.RosterResult.on_pitch`); overrides `on_pitch_until_s` for those players.
-    on_pitch: dict[int, tuple[float, float]] | None = None
+    # Per player, the stints they are known to be on the pitch (closed roster with
+    # substitutions, `roster.RosterResult.on_pitch`); overrides `on_pitch_until_s` for them.
+    on_pitch: dict[int, list[tuple[float, float]]] | None = None
 
 
 def fill_gaps(
@@ -71,7 +76,11 @@ def fill_gaps(
             continue
         rows = rows[np.argsort(table["frame"][rows], kind="stable")]
         known = (cfg.on_pitch or {}).get(int(player))
-        part = _fill_player(table, rows, frames, times, pitch, cfg, known)
+        part = (
+            _fill_stints(table, rows, frames, times, pitch, cfg, known)
+            if known
+            else _fill_player(table, rows, frames, times, pitch, cfg, None)
+        )
         if part is None:
             continue
         part["player_track"] = np.full(len(part["frame"]), float(player))
@@ -109,6 +118,33 @@ def fill_gaps(
     out = TrackTable(columns)
     sort = np.lexsort((out["player_track"], out["frame"]))
     return TrackTable({k: v[sort] for k, v in out.columns.items()}), added
+
+
+def _fill_stints(
+    table: TrackTable,
+    rows: IntArray,
+    frames: IntArray,
+    times: FloatArray,
+    pitch: PitchTemplate,
+    cfg: FillConfig,
+    stints: list[tuple[float, float]],
+) -> dict[str, FloatArray] | None:
+    """`_fill_player` on each stint alone: its own sightings, frames inside it only."""
+    t = table["time_s"][rows]
+    parts = []
+    for start, end in stints:
+        inside = (times >= start) & (times <= end)
+        own = (t >= start) & (t <= end)
+        if not inside.any() or not own.any():
+            continue
+        part = _fill_player(
+            table, rows[own], frames[inside], times[inside], pitch, cfg, (start, end)
+        )
+        if part is not None:
+            parts.append(part)
+    if not parts:
+        return None
+    return {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
 
 
 def _fill_player(

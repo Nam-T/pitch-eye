@@ -150,9 +150,11 @@ class RosterResult:
     moved: dict[int, tuple[int, int]]  # track -> (old player, new player)
     dropped: list[int]  # tracks that fit no player
     groups: dict[int, int]  # group (team) -> number of pieces it solved
-    # player -> (from, to) known on the pitch: from kick-off / to `until_s` (-inf / inf)
-    # unless the player came on / went off at a substitution, then first / last seen.
-    on_pitch: dict[int, tuple[float, float]] = field(default_factory=dict)
+    # player -> their stints (from, to) on the pitch, in time order: from kick-off / to
+    # `until_s` (-inf / inf) unless the player came on / went off at a substitution, then
+    # first / last seen. A player who went off and came back on (`Substitution.incoming`)
+    # has two.
+    on_pitch: dict[int, list[tuple[float, float]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,7 +270,7 @@ def assign_roster(
     horizon = min(cfg.until_s, max(s.end_s for s in summaries.values()))
     moved: dict[int, tuple[int, int]] = {}
     dropped: list[int] = list(unsure)
-    on_pitch: dict[int, tuple[float, float]] = {}
+    on_pitch: dict[int, list[tuple[float, float]]] = {}
     # Ids of the previous video belong to its players only.
     taken: set[int] = {c.player for c in cfg.carried}
     taken |= {s.incoming for s in cfg.subs if s.incoming is not None}
@@ -317,10 +319,11 @@ def assign_roster(
                     moved[n.track] = (old, new_id)
                 player_track[n.track] = new_id
             team[new_id] = g
-            on_pitch[new_id] = (
+            stint = (
                 path[0].start_s if came_on else -np.inf,
                 path[-1].end_s if went_off else np.inf,
             )
+            on_pitch[new_id] = sorted([*on_pitch.get(new_id, []), stint])
     for track in dropped:
         player_track.pop(track, None)
     team = {p: t for p, t in team.items() if p in set(player_track.values())}

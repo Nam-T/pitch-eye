@@ -144,8 +144,8 @@ def test_a_substitution_ends_one_player_and_starts_another() -> None:
     assert _players(out.result) == [[1], [2], [3]]
     assert out.dropped == [4]
     p2, p3 = out.result.player_track[2], out.result.player_track[3]
-    assert out.on_pitch[p2] == (-np.inf, 28.0)
-    assert out.on_pitch[p3][0] == 33.0 and out.on_pitch[p3][1] == np.inf
+    assert out.on_pitch[p2] == [(-np.inf, 28.0)]
+    assert out.on_pitch[p3] == [(33.0, np.inf)]
 
 
 def test_without_the_substitution_the_newcomer_continues_the_leaver() -> None:
@@ -173,7 +173,7 @@ def test_a_player_on_at_one_substitution_and_off_at_the_next() -> None:
     )
     assert _players(out.result) == [[1], [2], [3], [4]]
     p3 = out.result.player_track[3]
-    assert out.on_pitch[p3] == pytest.approx((32.0, 58.0))
+    assert out.on_pitch[p3][0] == pytest.approx((32.0, 58.0))
 
 
 def test_coloured_unsure_pieces_are_dropped() -> None:

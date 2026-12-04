@@ -102,9 +102,22 @@ def test_substitutes_are_held_only_while_the_roster_puts_them_on() -> None:
     leaver = _rows(1, 0, 2, 12, (20, 10), (25, 1))  # missed at kick-off, off at 15s
     joiner = _rows(2, 0, 18, 26, (25, 1), (30, 10))  # on at 15s, lost before the end
     table = _table(leaver, joiner)
-    on_pitch = {1: (-np.inf, 12.0), 2: (18.0, np.inf)}
+    on_pitch = {1: [(-np.inf, 12.0)], 2: [(18.0, np.inf)]}
     cfg = FillConfig(on_pitch_until_s=np.inf, on_pitch=on_pitch)
     out, _ = fill_gaps(table, GRID, TIMES, PITCH, cfg)
     one, two = _player(out, 1), _player(out, 2)
     assert one["time_s"].min() == 0 and one["time_s"].max() == pytest.approx(12.0)
     assert two["time_s"].min() == pytest.approx(18.0) and two["time_s"].max() == 30.0
+
+
+def test_nothing_is_filled_between_two_stints_of_one_player() -> None:
+    # Off at 8s, back on at 22s (same id): mid-pitch both times, so the "went off at a
+    # line" rule would not see it; only the stints can.
+    first = _rows(1, 0, 0, 8, (20, 15), (22, 15))
+    second = _rows(1, 0, 22, 30, (30, 15), (32, 15))
+    table = _table(first, second)
+    on_pitch = {1: [(-np.inf, 8.0), (22.0, np.inf)]}
+    out, _ = fill_gaps(table, GRID, TIMES, PITCH, FillConfig(np.inf, on_pitch=on_pitch))
+    t = _player(out, 1)["time_s"]
+    assert not ((t > 8.05) & (t < 21.95)).any()
+    assert t.min() == 0 and t.max() == pytest.approx(30.0)
