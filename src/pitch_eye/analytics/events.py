@@ -18,15 +18,16 @@ read as:
   Opponents taking it back and forth within `duel_s` is one duel, one change of hands;
 - off the pitch: a pass that missed.
 
-Goals come from kick-offs: the ball resting on the centre spot (`kick_off_rest_s`), not
-at the video's start, means the team kicking off has just conceded. The right goal is
-outside the picture, so a goal is rarely seen going in. It went in at the start of the
-last stretch out of sight (`goal_gap_s`) before the kick-off that began near the goal
-conceded (or an earlier one, if the ball was only seen by the net in between: being
-fetched). The scorer is the last player to have had the ball before that, if of the
-scoring team; else nobody saw who scored (`UNKNOWN`). The assist goes to the teammate
-whose pass started the scorer's possession. Passes and tackles from the goal to the
-kick-off are dropped (the ball is dead).
+Goals come from kick-offs: the ball resting on the centre spot (`kick_off_rest_s`) and
+lying still there (`still_s`), not at the video's start, means the team kicking off has
+just conceded. The right goal is outside the picture, so a goal is rarely seen going in.
+It went in at the start of the last stretch out of sight (`goal_gap_s`) before the
+kick-off that began near the goal conceded (or an earlier one, if the ball was only seen
+by the net in between: being fetched; or if it was lost on the goal line and then only
+seen carried back). The scorer is the last player to have had the ball before that, if
+of the scoring team; else nobody saw who scored (`UNKNOWN`). The assist goes to the
+teammate whose pass started the scorer's possession. Passes and tackles from the goal to
+the kick-off are dropped (the ball is dead).
 
 The goalkeepers wear no bib: each is put in the team they pass to most often (two
 keepers: on different teams).
@@ -77,10 +78,14 @@ class EventConfig:
     centre_m: float = 1.5
     kick_off_rest_s: float = 2.0
     kick_off_after_s: float = 5.0  # a rest starting earlier is the video's own start
+    still_s: float = 1.5  # ... and lying still (within `still_m`) this long: not dribbled
+    still_m: float = 0.5
     scorer_window_s: float = 90.0  # the scorer had the ball at most this long before
     goal_gap_s: float = 1.5  # the ball out of sight this long after going in
     wide_s: float = 2.5  # a shot wide leaves over the end line this soon
     net_m: float = 6.0  # seen only this close to the goal between two gaps: fetched
+    goal_line_m: float = 1.0  # lost from sight this close to the goal line: in the net
+    back_m: float = 1.0  # carried back to the centre: never nearer the goal than this
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +344,7 @@ def detect_events(
                 events.append(Event(a.end_s, PASS, MISSED, a.player, a.team, b.player, x, y))
             else:
                 events.append(Event(b.start_s, TACKLE, WON, b.player, b.team, a.player, x, y))
+    goal_times: set[float] = set()
     for rest_s, rest_end_s in kick_offs(ball, pitch, cfg):
         conceding = _kicking_off(poss, rest_s, rest_end_s, pitch, cfg)
         if conceding is None or conceding not in own_goal_x:
@@ -353,9 +359,11 @@ def detect_events(
                 if p.team != conceding or abs(p.start_xy[0] - target) > cfg.net_m
             ]
         )
-        goal_s = _goal_moment(ball, touches, rest_s, target, cfg)
-        if goal_s is None:
-            continue
+        scorers_touches = np.array([p.start_s for p in poss if p.team != conceding])
+        goal_s = _goal_moment(ball, touches, scorers_touches, rest_s, target, cfg)
+        if goal_s is None or goal_s in goal_times:
+            continue  # a second rest on the spot before the same kick-off: one goal
+        goal_times.add(goal_s)
         at = _scorer(poss, goal_s, conceding, cfg)
         if at is None:  # a goal all the same: the kick-off says so; who scored, not
             events = [e for e in events if not _dead(e, goal_s, rest_end_s)]
@@ -378,8 +386,9 @@ def detect_events(
 def kick_offs(
     ball: TrackTable, pitch: PitchTemplate, cfg: EventConfig
 ) -> list[tuple[float, float]]:
-    """(start, end) of each time the ball rests on the centre spot: a kick-off after a
-    goal. One at the very start of the video is its own kick-off, not after a goal."""
+    """(start, end) of each time the ball rests on the centre spot, lying still for a
+    while: a kick-off after a goal. One at the very start of the video is its own
+    kick-off, not after a goal."""
     t = ball["time_s"]
     at = (np.abs(ball["x_m"] - pitch.length_m / 2) <= cfg.centre_m) & (
         np.abs(ball["y_m"] - pitch.width_m / 2) <= cfg.centre_m
@@ -397,7 +406,25 @@ def kick_offs(
         if last - start >= cfg.kick_off_rest_s:
             out.append((start, last))
     t0 = float(t.min()) if len(t) else 0.0
-    return [(a, b) for a, b in out if a - t0 >= cfg.kick_off_after_s]
+    return [
+        (a, b)
+        for a, b in out
+        if a - t0 >= cfg.kick_off_after_s and _still_for(ball, a, b, cfg) >= cfg.still_s
+    ]
+
+
+def _still_for(ball: TrackTable, start_s: float, end_s: float, cfg: EventConfig) -> float:
+    """The longest the ball, seen between the two times, stays within `still_m` of
+    where it was: a ball set on the spot lies still; one dribbled across it does not."""
+    t = ball["time_s"]
+    m = (t >= start_s) & (t <= end_s) & (ball["filled"] == 0)
+    t, x, y = t[m], ball["x_m"][m], ball["y_m"][m]
+    best, j = 0.0, 0
+    for i in range(len(t)):
+        while np.hypot(x[j : i + 1] - x[i], y[j : i + 1] - y[i]).max() > cfg.still_m:
+            j += 1
+        best = max(best, float(t[i] - t[j]))
+    return best
 
 
 def _kicking_off(
@@ -419,30 +446,49 @@ def _kicking_off(
 
 
 def _goal_moment(
-    ball: TrackTable, touches: FloatArray, rest_s: float, target: float, cfg: EventConfig
+    ball: TrackTable,
+    touches: FloatArray,
+    scorers_touches: FloatArray,
+    rest_s: float,
+    target: float,
+    cfg: EventConfig,
 ) -> float | None:
     """When the ball went in: the start of the last gap in sight (>= `goal_gap_s`)
     before the kick-off that began with the ball near the goal conceded. After a goal
     the ball is fetched from the net and brought back: seen moving away from it. Seen
     only by the net between two such gaps, it was being fetched: the earlier gap is the
     goal, wherever it was struck from, unless someone had the ball in play in between
-    (`touches`: when such possessions began)."""
+    (`touches`: when such possessions began). Lost from sight on the goal line, then
+    seen only coming away from it with no touch by the scorers, it was carried back to
+    the centre: that earlier gap is the goal too, and none before it."""
     t = ball["time_s"]
     seen = (t < rest_s) & (t >= rest_s - cfg.scorer_window_s) & (ball["filled"] == 0)
     times = np.append(t[seen], rest_s)  # the gap may run up to the kick-off itself
     xs = np.append(ball["x_m"][seen], np.nan)
     gaps = np.flatnonzero(np.diff(times) >= cfg.goal_gap_s)
     near = np.abs(xs - target) <= cfg.shot_max_m
-    in_net = np.abs(xs - target) <= cfg.net_m
+    dist = np.abs(xs - target)
+    in_net = dist <= cfg.net_m
     found: int | None = None
+
+    def none_between(when: FloatArray, a: int, b: int) -> bool:
+        return not ((when > times[a]) & (when < times[b])).any()
+
     for g in gaps[::-1]:
         if found is None:
             found = int(g) if near[g] else None
-        elif (
-            in_net[g + 1 : found + 1].all()
-            and not ((touches > times[g]) & (touches < times[found])).any()
-        ):
-            found = int(g)  # seen only in or by the net since: the ball went in here
+            continue
+        if dist[found] <= cfg.goal_line_m:
+            break  # lost from sight on the goal line: in the net, no earlier
+        since = dist[g + 1 : found + 1]
+        fetched = in_net[g + 1 : found + 1].all() and none_between(touches, g, found)
+        carried_back = (
+            dist[g] <= cfg.goal_line_m
+            and (since >= np.maximum.accumulate(since) - cfg.back_m).all()
+            and none_between(scorers_touches, g, found)
+        )
+        if fetched or carried_back:
+            found = int(g)  # the ball went in here
         else:
             break
     return None if found is None else float(times[found])

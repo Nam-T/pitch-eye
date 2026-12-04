@@ -174,3 +174,39 @@ def test_renumber_puts_a_video_on_the_day_and_unknown_stays_unknown() -> None:
         (520.0, UNKNOWN, 0, None),
     ]
     assert team_goals(out) == {1: 1, 0: 1}
+
+
+def _goal_then(kick_off: TrackTable) -> list[Event]:
+    """B1 loses the ball, which goes into the right goal unseen; then `kick_off`."""
+    b1, centre = (36.0, 15.0), (25.0, 15.0)
+    spots = {**SPOTS, B1: (1, b1), B2: (1, centre)}
+    play = _ball([(0.0, b1), (1.0, b1), (1.5, (40.0, 15.0))])
+    net = _ball([(4.0, (50.5, 15.0)), (5.0, (47.0, 15.0))])
+    ball = TrackTable({c: np.concatenate([play[c], net[c], kick_off[c]]) for c in play.columns})
+    found = detect_events(_players(30.0, spots), ball, PITCH)
+    return [e for e in found.events if e.kind == GOAL]
+
+
+def test_a_ball_dribbled_across_the_spot_is_no_kick_off_and_two_rests_one_goal() -> None:
+    dribble = _ball([(10.0, (23.6, 15.0)), (13.0, (26.4, 15.0)), (14.0, (25.0, 5.0))])
+    assert _goal_then(dribble) == []
+    centre = (25.0, 15.0)
+    twice = _ball([(10.0, centre), (14.0, centre)])
+    again = _ball([(20.0, centre), (23.0, centre), (24.0, (25.0, 5.0))])
+    both = TrackTable({c: np.concatenate([twice[c], again[c]]) for c in twice.columns})
+    assert [g.time_s for g in _goal_then(both)] == [1.5]
+
+
+def test_a_ball_lost_on_the_goal_line_and_carried_back_went_in_there() -> None:
+    b1, centre = (36.0, 15.0), (25.0, 15.0)
+    spots = {**SPOTS, B1: (1, b1), B2: (1, centre)}
+    play = _ball([(0.0, b1), (1.0, b1), (1.5, (49.8, 15.0))])  # lost on the goal line
+    # B's keeper picks it out; seen coming back toward the centre (away from A2 and B1),
+    # lost, then set on the spot: the ball was carried back, not in play.
+    keeper = SPOTS[KEEPER_RIGHT][1]
+    back = _ball([(4.0, keeper), (4.5, keeper), (5.0, (45.0, 20.0)), (6.0, (40.0, 20.0))])
+    kick_off = _ball([(8.0, (30.0, 20.0)), (9.0, centre), (12.0, centre), (13.0, (25.0, 5.0))])
+    ball = TrackTable({c: np.concatenate([play[c], back[c], kick_off[c]]) for c in play.columns})
+    found = detect_events(_players(15.0, spots), ball, PITCH)
+    goals = [e for e in found.events if e.kind == GOAL]
+    assert [(g.player, g.team, g.time_s) for g in goals] == [(UNKNOWN, 0, 1.5)]
