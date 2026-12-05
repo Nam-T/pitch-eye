@@ -2,7 +2,7 @@
 
 A JSON file kept next to the outputs (never committed: names of real people):
 
-    {"teams": {"0": "Đỏ", "1": "Vàng"}, "players": {"1": "mymy", "3": "đại"}}
+    {"teams": {"0": "Đỏ", "1": "Vàng"}, "players": {"1": "A", "3": "B"}}
 
 Ids without a name keep their number; keepers without a name are shown as keepers.
 """

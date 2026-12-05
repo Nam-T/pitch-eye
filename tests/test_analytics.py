@@ -106,13 +106,13 @@ def test_names_file_gives_players_and_teams_their_names(tmp_path: Path) -> None:
     from pitch_eye.tracking.teams import NO_TEAM
 
     path = tmp_path / "names.json"
-    path.write_text('{"teams": {"0": "Đỏ"}, "players": {"3": "đại"}}', encoding="utf-8")
+    path.write_text('{"teams": {"0": "Đỏ"}, "players": {"3": "A"}}', encoding="utf-8")
     names = load_names(path)
-    assert names.player(3, 1) == "đại"
+    assert names.player(3, 1) == "A"
     assert names.player(7, 0) == "#7"
     assert names.player(9, NO_TEAM) == "#9 (thủ môn)"
     assert names.team(0, "orange bib") == "Đỏ" and names.team(1, "yellow bib") == "yellow bib"
-    path.write_text('{"players": {"three": "đại"}}', encoding="utf-8")
+    path.write_text('{"players": {"three": "A"}}', encoding="utf-8")
     with pytest.raises(ValueError, match="not an id"):
         load_names(path)
 
@@ -128,10 +128,10 @@ def test_ranking_pdf_sorts_and_keeps_vietnamese_names(tmp_path: Path) -> None:
     )
     stats = player_stats(table)
     path = tmp_path / "ranking.pdf"
-    names = Names(players={1: "lê hiếu", 2: "đoàn hữu thành"}, teams={0: "Đỏ", 1: "Vàng"})
+    names = Names(players={1: "Cầu thủ A", 2: "Cầu thủ B"}, teams={0: "Đỏ", 1: "Vàng"})
     write_ranking_pdf(path, stats, names, {}, {0: (0, 0, 255)})
     text = "".join(page.extract_text() for page in pypdf.PdfReader(str(path)).pages)
     distance, speed = text.split("2. Chạy tốc độ cao")
-    assert distance.index("lê hiếu") < distance.index("đoàn hữu thành")
-    assert speed.index("đoàn hữu thành") < speed.index("lê hiếu")
+    assert distance.index("Cầu thủ A") < distance.index("Cầu thủ B")
+    assert speed.index("Cầu thủ B") < speed.index("Cầu thủ A")
     assert "1:00" in text  # minutes on the pitch, in every table
