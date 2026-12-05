@@ -11,6 +11,10 @@ steps, each checked on crops:
    ball was 1.3-2.2x the ball; a static object and a player's shorts 0.2-0.7x.
 3. On a body: a candidate inside a player's box, above its lowest part, is a sleeve, a
    hand or shorts (`body_share`): 97% of a false track on a sleeve, 0-10% of the ball.
+   Unless a skeleton (`detection.pose`) shows it at an ankle (`foot_reach` body heights,
+   nearer than a wrist or a hip): a player near the camera dribbling has the ball inside
+   their box, high up in it. On sample 20261117 (fourth chapter, 37.7-40.4s) the real
+   ball at a dribbler's feet was dropped for almost 3 seconds without this.
 4. The path: at most one candidate per frame, each reachable from the one before (a
    kicked ball's speed, short gaps), for the most confidence, with a penalty for every
    jump the ball could not make (`jump_cost`). Chosen per candidate, not from linked
@@ -31,6 +35,7 @@ from pitch_eye.calibration.model import CameraModel
 from pitch_eye.detection.ball import BallCandidates
 from pitch_eye.detection.cache import DetectionCache
 from pitch_eye.detection.detections import BoolArray, FloatArray, IntArray
+from pitch_eye.detection.pose import ANKLES, HIPS, WRISTS, Poses
 from pitch_eye.tracking.table import TrackTable
 
 BALL_DIAMETER_M = 0.22
@@ -43,6 +48,8 @@ class BallConfig:
     static_min_share: float = 0.25  # ... in at least this share of the frames
     size_ratio: tuple[float, float] = (0.9, 3.5)  # box / expected ball size in pixels
     body_share: float = 0.7  # top share of a person box where no ball is taken
+    foot_reach: float = 0.3  # ... except this close to an ankle, in body heights
+    keypoint_conf: float = 0.3  # a keypoint seen at least this sure
     reach_m: float = 0.7  # link: within this plus the ball's top speed x the gap
     max_speed_mps: float = 30.0
     max_gap_s: float = 0.3  # a candidate follows one at most this much earlier
@@ -111,12 +118,29 @@ def on_a_body(cands: BallCandidates, people: DetectionCache, share: float) -> Bo
     return out
 
 
+def at_a_foot(cands: BallCandidates, poses: Poses, cfg: BallConfig) -> BoolArray:
+    """Candidates within `foot_reach` body heights of an ankle, and nearer to it than to
+    a wrist or a hip (a ball held in the hands or a fist by the hip is not at the feet)."""
+    out = np.zeros(len(cands), dtype=bool)
+    by_frame = poses.by_frame()
+    centres = cands.centers
+    for i, f in enumerate(cands.frame.tolist()):
+        for row in by_frame.get(int(f), []):
+            foot = poses.nearest(row, centres[i], ANKLES, cfg.keypoint_conf)
+            other = poses.nearest(row, centres[i], WRISTS + HIPS, cfg.keypoint_conf)
+            if foot < cfg.foot_reach and foot < other:
+                out[i] = True
+                break
+    return out
+
+
 def plausible(
     cands: BallCandidates,
     xy: FloatArray,
     people: DetectionCache,
     model: CameraModel,
     cfg: BallConfig,
+    poses: Poses | None = None,
 ) -> BoolArray:
     """Candidates that may be the ball: steps 1-3 of the module doc."""
     w = cands.xyxy[:, 2] - cands.xyxy[:, 0]
@@ -125,12 +149,10 @@ def plausible(
         ratio = np.maximum(w, h) / expected_size_px(model, xy)
     lo, hi = cfg.size_ratio
     sized = (ratio >= lo) & (ratio <= hi)
-    return (
-        np.isfinite(xy).all(axis=1)
-        & sized
-        & ~static_candidates(cands, xy, cfg)
-        & ~on_a_body(cands, people, cfg.body_share)
-    )
+    body = on_a_body(cands, people, cfg.body_share)
+    if poses is not None and body.any():
+        body &= ~at_a_foot(cands, poses, cfg)
+    return np.isfinite(xy).all(axis=1) & sized & ~static_candidates(cands, xy, cfg) & ~body
 
 
 def choose_path(
@@ -190,13 +212,14 @@ def ball_track(
     people: DetectionCache,
     model: CameraModel,
     cfg: BallConfig | None = None,
+    poses: Poses | None = None,
 ) -> TrackTable:
     """One row per processed frame where the ball is known: measured or, across gaps up
     to `fill_gap_s`, interpolated (`filled` 1). Columns: frame, time_s, x_px, y_px, x_m,
-    y_m, confidence, filled."""
+    y_m, confidence, filled. With `poses`, a ball at a foot is kept (module doc, step 3)."""
     cfg = cfg or BallConfig()
     xy = pitch_positions(cands, model)
-    rows = choose_path(cands, xy, plausible(cands, xy, people, model, cfg), cfg)
+    rows = choose_path(cands, xy, plausible(cands, xy, people, model, cfg, poses), cfg)
     time_of = dict(zip(cands.frame_index.tolist(), cands.frame_time_s.tolist(), strict=True))
     frame = cands.frame[rows].astype(np.float64)
     px = cands.centers[rows]

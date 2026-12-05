@@ -12,6 +12,7 @@ analysis:
           calibration.json (+ previews)
           detections.npz
           balls.npz                 ball candidates (detect-ball)
+          poses.npz                 skeletons of the players near the ball (pose)
           ball.csv, events.csv      ball path, passes / shots / goals / tackles (events)
           events_review.json        corrections after checking events on video
           tracks.csv
@@ -72,6 +73,10 @@ class Session:
         return self.root / "balls.npz"
 
     @property
+    def poses(self) -> Path:
+        return self.root / "poses.npz"
+
+    @property
     def ball(self) -> Path:
         return self.root / "ball.csv"
 
@@ -130,6 +135,7 @@ class Session:
             "detect-ball": self.balls,
             "track": self.tracks,
             "clean": self.tracks_clean,
+            "pose": self.poses,
             "events": self.events,
             "render": self.video_out,
             "analyze": self.analysis / "players.csv",

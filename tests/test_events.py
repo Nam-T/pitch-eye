@@ -11,14 +11,17 @@ from pitch_eye.analytics.events import (
     TACKLE,
     UNKNOWN,
     Event,
+    EventConfig,
     apply_review,
     count_events,
     detect_events,
     event_key,
+    possessions,
     renumber,
     team_goals,
 )
 from pitch_eye.calibration.pitch import PitchTemplate
+from pitch_eye.detection.pose import ANKLES, N_KEYPOINTS, Poses
 from pitch_eye.tracking.table import TrackTable
 
 FPS = 10.0
@@ -210,3 +213,52 @@ def test_a_ball_lost_on_the_goal_line_and_carried_back_went_in_there() -> None:
     found = detect_events(_players(15.0, spots), ball, PITCH)
     goals = [e for e in found.events if e.kind == GOAL]
     assert [(g.player, g.team, g.time_s) for g in goals] == [(UNKNOWN, 0, 1.5)]
+
+
+def _skeletons(ball: TrackTable, spots: dict[int, tuple[int, tuple[float, float]]]) -> Poses:
+    """A standing skeleton for each player in every ball frame: 60px tall, ankles at their
+    spot (image pixels = metres x 10, as the ball's in `_touch_ball`)."""
+    rows = [(f, p, xy) for f in ball["frame"].astype(int) for p, (_, xy) in spots.items()]
+    kp = np.zeros((len(rows), N_KEYPOINTS, 2))
+    box = np.zeros((len(rows), 4))
+    for i, (_, _, (x, y)) in enumerate(rows):
+        kp[i, list(ANKLES)] = (10 * x, 10 * y)
+        box[i] = (10 * x - 10, 10 * y - 60, 10 * x + 10, 10 * y)
+    return Poses(
+        "v",
+        FPS,
+        np.array([r[0] for r in rows]),
+        np.array([r[1] for r in rows]),
+        box,
+        kp,
+        np.ones((len(rows), N_KEYPOINTS)),
+    )
+
+
+def _touch_ball(legs: list[tuple[float, tuple[float, float]]]) -> TrackTable:
+    ball = _ball(legs)
+    return TrackTable({**ball.columns, "x_px": ball["x_m"] * 10, "y_px": ball["y_m"] * 10})
+
+
+def test_a_ball_rolling_past_a_player_is_not_their_touch() -> None:
+    # A1 passes to A2 along y = 15; it rolls past B1, half a metre off its line, at 10 m/s
+    spots = {A1: (0, (20.0, 15.0)), B1: (1, (30.0, 15.5)), A2: (0, (40.0, 15.0))}
+    ball = _touch_ball(
+        [(0.0, (20.0, 15.0)), (1.0, (20.0, 15.0)), (3.0, (40.0, 15.0)), (4.0, (40.0, 15.0))]
+    )
+    players = _players(4.0, spots)
+    by_distance = [p.player for p in possessions(players, ball, EventConfig())]
+    assert by_distance == [A1, B1, A2]  # within control_m of B1 for 0.2s
+    by_touch = possessions(players, ball, EventConfig(), _skeletons(ball, spots))
+    assert [p.player for p in by_touch] == [A1, A2]
+
+
+def test_a_player_with_no_skeleton_falls_back_to_distance() -> None:
+    # B1 stops the ball, but its box was lost: no skeleton, only a filled track
+    spots = {A1: (0, (20.0, 15.0)), B1: (1, (30.0, 15.5))}
+    ball = _touch_ball(
+        [(0.0, (20.0, 15.0)), (1.0, (20.0, 15.0)), (2.0, (30.0, 15.0)), (3.0, (30.0, 15.0))]
+    )
+    poses = _skeletons(ball, {A1: spots[A1]})
+    got = possessions(_players(3.0, spots), ball, EventConfig(), poses)
+    assert [(p.player, p.team) for p in got] == [(A1, 0), (B1, 1)]

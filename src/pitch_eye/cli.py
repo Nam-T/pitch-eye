@@ -236,12 +236,54 @@ def _cmd_detect_ball(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pose(args: argparse.Namespace) -> int:
+    from pitch_eye.detection.ball import BallCandidates
+    from pitch_eye.detection.cache import DetectionCache
+    from pitch_eye.detection.pose import PoseConfig, YoloPose, poses_near_ball
+    from pitch_eye.ingest import iter_frames, probe
+    from pitch_eye.tracking.ball import ball_track
+    from pitch_eye.tracking.table import TrackTable
+
+    if args.video is None:
+        raise SessionError("No video recorded for this session: pass the video path")
+    for path, step in ((args.balls, "detect-ball"), (args.tracks, "clean")):
+        if not path.is_file():
+            raise SessionError(f"No {path}: run 'pitch-eye {step}' first")
+    calib = load_calibration(args.calibration)
+    ball = ball_track(
+        BallCandidates.load(args.balls), DetectionCache.load(args.detections), calib.model
+    )
+    info = probe(args.video)
+    estimator = YoloPose(args.weights, imgsz=args.imgsz)
+    total = round((min(args.end or info.duration_s, info.duration_s) - args.start) * info.fps)
+    print(f"Pose: {args.video.name} on {estimator.device}, ~{total} frames")
+
+    def progress(n: int, found: int) -> None:
+        if n % 300 == 0:
+            print(f"  frame {n}/{total}: {found} skeletons", flush=True)
+
+    poses = poses_near_ball(
+        iter_frames(args.video, start_s=args.start, end_s=args.end),
+        TrackTable.read_csv(args.tracks),
+        ball,
+        estimator,
+        video=str(args.video),
+        fps=info.fps,
+        cfg=PoseConfig(near_m=args.near),
+        progress=progress,
+    )
+    poses.save(args.out)
+    print(f"Done: {len(poses)} skeletons in {len(set(poses.frame.tolist()))} frames -> {args.out}")
+    return 0
+
+
 def _cmd_events(args: argparse.Namespace) -> int:
     from collections import Counter
 
     from pitch_eye.analytics.events import detect_events, write_events
     from pitch_eye.detection.ball import BallCandidates
     from pitch_eye.detection.cache import DetectionCache
+    from pitch_eye.detection.pose import Poses
     from pitch_eye.tracking.ball import ball_track
     from pitch_eye.tracking.table import TrackTable
 
@@ -249,13 +291,21 @@ def _cmd_events(args: argparse.Namespace) -> int:
     for path, step in ((args.balls, "detect-ball"), (args.tracks, "clean")):
         if not path.is_file():
             raise SessionError(f"No {path}: run 'pitch-eye {step}' first")
+    poses = Poses.load(args.poses) if args.poses is not None and args.poses.is_file() else None
+    if poses is None:
+        print("No skeletons: possessions by distance (run 'pitch-eye pose' for touches)")
+    else:
+        print(f"Touches from {len(poses)} skeletons in {args.poses}")
     ball = ball_track(
-        BallCandidates.load(args.balls), DetectionCache.load(args.detections), calib.model
+        BallCandidates.load(args.balls),
+        DetectionCache.load(args.detections),
+        calib.model,
+        poses=poses,
     )
     ball.write_csv(args.ball_out)
     measured = int((ball["filled"] == 0).sum())
     print(f"Ball: {measured} frames measured, {len(ball) - measured} filled -> {args.ball_out}")
-    found = detect_events(TrackTable.read_csv(args.tracks), ball, calib.template)
+    found = detect_events(TrackTable.read_csv(args.tracks), ball, calib.template, poses=poses)
     write_events(args.out, found.events)
     kinds = Counter(f"{e.kind} {e.outcome}" for e in found.events)
     print(
@@ -825,6 +875,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_ball.set_defaults(func=_cmd_detect_ball)
 
+    p_pose = sub.add_parser(
+        "pose",
+        help="YOLO-pose skeletons of the players near the ball (for touches in 'events')",
+        parents=[with_session],
+    )
+    p_pose.add_argument("video", type=Path, nargs="?")
+    p_pose.add_argument("--calibration", type=Path)
+    p_pose.add_argument("--balls", type=Path, help="Ball candidates (detect-ball)")
+    p_pose.add_argument("--detections", type=Path, help="People (detect)")
+    p_pose.add_argument("--tracks", type=Path, help="Cleaned tracks (clean)")
+    p_pose.add_argument("--weights", type=Path, default=Path("weights/yolo26m-pose.pt"))
+    p_pose.add_argument("-o", "--out", type=Path)
+    p_pose.add_argument("--start", type=float, default=0.0, help="Start time (s)")
+    p_pose.add_argument("--end", type=float, default=None, help="End time (s)")
+    p_pose.add_argument("--imgsz", type=int, default=320, help="Pose inference size per crop")
+    p_pose.add_argument("--near", type=float, default=5.0, help="Players this near the ball (m)")
+    p_pose.set_defaults(func=_cmd_pose)
+
     p_evt = sub.add_parser(
         "events",
         help="Ball path, then passes, shots, goals, assists and tackles from it",
@@ -834,6 +902,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_evt.add_argument("--balls", type=Path, help="Ball candidates (detect-ball)")
     p_evt.add_argument("--detections", type=Path, help="People (detect)")
     p_evt.add_argument("--tracks", type=Path, help="Cleaned tracks (clean)")
+    p_evt.add_argument("--poses", type=Path, help="Skeletons (pose), used if present")
     p_evt.add_argument("--ball-out", type=Path)
     p_evt.add_argument("-o", "--out", type=Path)
     p_evt.set_defaults(func=_cmd_events)
@@ -955,11 +1024,20 @@ _SESSION_PATHS: dict[str, dict[str, str]] = {
     "detect": {"calibration": "calibration", "out": "detections"},
     "detect-ball": {"calibration": "calibration", "out": "balls", "video": "video"},
     "track": {"detections": "detections", "calibration": "calibration", "out": "tracks"},
+    "pose": {
+        "video": "video",
+        "calibration": "calibration",
+        "balls": "balls",
+        "detections": "detections",
+        "tracks": "tracks_clean",
+        "out": "poses",
+    },
     "events": {
         "calibration": "calibration",
         "balls": "balls",
         "detections": "detections",
         "tracks": "tracks_clean",
+        "poses": "poses",
         "ball_out": "ball",
         "out": "events",
     },
@@ -990,7 +1068,7 @@ def _apply_session(args: argparse.Namespace) -> None:
     if defaults is None:
         return
     missing = [arg for arg in defaults if getattr(args, arg, None) is None]
-    optional = {"video"} if args.command == "clean" else set()
+    optional = {"clean": {"video"}, "pose": {"video"}, "events": {"poses"}}.get(args.command, set())
     if not set(missing) - optional and args.session is None:
         return  # every path given: no session needed
     video = getattr(args, "video", None)

@@ -1,11 +1,17 @@
 """Match events from the ball's path and the players': passes, shots, goals, assists and
 tackles.
 
-Everything starts from who has the ball. A player has it while it is within
+Everything starts from who has the ball. With skeletons (`detection.pose`, the
+`pose` step) a player has it when they touch it: an ankle at the ball in the image
+(`touch_body` body heights) while the ball slows down or turns there, so a ball in the
+air above a player or rolling past them is nobody's, and a one-touch pass counts.
+Players near the ball with no skeleton in a frame (their box was lost) and every frame
+without skeletons fall back to distance: a player has the ball while it is within
 `control_m` of their feet (the ball's position is its box bottom on the pitch, the
-player's their foot point); runs of that, `min_control_s` or longer, are possessions.
-Between two possessions the ball went from one player to the next, and that move is
-read as:
+player's their foot point), for runs `min_control_s` or longer. On sample 20261117
+(fourth chapter, 40 actions checked on video every 0.2s) distance got 5 right, 4 wrong
+and missed 6; touches got 11 right, none wrong. Between two possessions the ball went
+from one player to the next, and that move is read as:
 
 - the same player: nothing (a dribble, the ball briefly too far);
 - a teammate: a completed pass;
@@ -48,7 +54,8 @@ from typing import Any
 import numpy as np
 
 from pitch_eye.calibration.pitch import PitchTemplate
-from pitch_eye.detection.detections import FloatArray
+from pitch_eye.detection.detections import FloatArray, IntArray
+from pitch_eye.detection.pose import ANKLES, Poses
 from pitch_eye.tracking.table import TrackTable
 from pitch_eye.tracking.teams import NO_TEAM
 
@@ -86,6 +93,11 @@ class EventConfig:
     net_m: float = 6.0  # seen only this close to the goal between two gaps: fetched
     goal_line_m: float = 1.0  # lost from sight this close to the goal line: in the net
     back_m: float = 1.0  # carried back to the centre: never nearer the goal than this
+    touch_body: float = 0.3  # with poses: an ankle this close to the ball (body heights)
+    slow_body: float = 0.1  # ... and the ball slower than this (body heights per frame)
+    turn_body: float = 0.08  # ... or changing velocity by more than this
+    touch_frames: int = 4  # velocity over this many frames before and after
+    keypoint_conf: float = 0.3
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,19 +130,26 @@ class MatchEvents:
     keeper_team: dict[int, int] = field(default_factory=dict)
 
 
-def possessions(players: TrackTable, ball: TrackTable, cfg: EventConfig) -> list[Possession]:
-    """Runs of the ball at one player's feet (module doc)."""
+def possessions(
+    players: TrackTable, ball: TrackTable, cfg: EventConfig, poses: Poses | None = None
+) -> list[Possession]:
+    """Runs of the ball at one player's feet (module doc): by touches at the ankles with
+    `poses`, else by distance on the pitch."""
+    if poses is not None:
+        who, team = _foot_holders(players, ball, poses, cfg)
+        return _runs(ball, who, team, 0.0, cfg)
     frame = players["frame"].astype(np.int64)
     order = np.argsort(frame, kind="stable")
     frames = frame[order]
     pid = players["player_track"][order]
-    team = players["team"][order]
+    pteam = players["team"][order]
     pxy = np.column_stack([players["x_m"][order], players["y_m"][order]])
     bframe = ball["frame"].astype(np.int64)
     bxy = np.column_stack([ball["x_m"], ball["y_m"]])
     lo = np.searchsorted(frames, bframe, side="left")
     hi = np.searchsorted(frames, bframe, side="right")
-    holder = np.full(len(ball), -1, dtype=np.int64)  # row in the sorted player arrays
+    who = np.full(len(ball), -1, dtype=np.int64)
+    team = np.full(len(ball), NO_TEAM, dtype=np.int64)
     for i in range(len(ball)):
         if hi[i] == lo[i] or not np.isfinite(bxy[i]).all():
             continue
@@ -138,29 +157,105 @@ def possessions(players: TrackTable, ball: TrackTable, cfg: EventConfig) -> list
         d = np.where(np.isfinite(d) & np.isfinite(pid[lo[i] : hi[i]]), d, np.inf)
         j = int(np.argmin(d))
         if d[j] <= cfg.control_m:
-            holder[i] = lo[i] + j
-    out: list[Possession] = []
+            who[i], team[i] = int(pid[lo[i] + j]), int(pteam[lo[i] + j])
+    return _runs(ball, who, team, cfg.min_control_s, cfg)
+
+
+def _runs(
+    ball: TrackTable, who: IntArray, team: IntArray, min_s: float, cfg: EventConfig
+) -> list[Possession]:
+    """Possessions from each ball row's holder (-1: nobody): the same holder again within
+    `merge_gap_s` continues a run, another ends it."""
+    bxy = np.column_stack([ball["x_m"], ball["y_m"]])
     t = ball["time_s"]
+    out: list[Possession] = []
     i = 0
     while i < len(ball):
-        if holder[i] < 0:
+        if who[i] < 0:
             i += 1
             continue
-        who = int(pid[holder[i]])
         j = i
         k = i + 1
         while k < len(ball) and t[k] - t[j] <= cfg.merge_gap_s:
-            if holder[k] >= 0:
-                if int(pid[holder[k]]) != who:
+            if who[k] >= 0:
+                if who[k] != who[i]:
                     break
                 j = k
             k += 1
-        if t[j] - t[i] >= cfg.min_control_s:
+        if t[j] - t[i] >= min_s:
             out.append(
-                Possession(who, int(team[holder[i]]), float(t[i]), float(t[j]), bxy[i], bxy[j])
+                Possession(int(who[i]), int(team[i]), float(t[i]), float(t[j]), bxy[i], bxy[j])
             )
         i = j + 1
     return _merge(out, cfg)
+
+
+def _foot_holders(
+    players: TrackTable, ball: TrackTable, poses: Poses, cfg: EventConfig
+) -> tuple[IntArray, IntArray]:
+    """Who touches the ball at each measured ball row (module doc, touches).
+
+    The player with an ankle within `touch_body` body heights of the ball in the image,
+    the nearest such, if the ball slows down (`slow_body`) or turns (`turn_body`) there:
+    a ball rolling past a foot is not touched. A player near the ball with no skeleton in
+    that frame (their box was lost) falls back to the distance on the pitch."""
+    team_of: dict[int, int] = {}
+    for p, tm in zip(players["player_track"], players["team"], strict=True):
+        if np.isfinite(p):
+            team_of.setdefault(int(p), int(tm))
+    pframe = players["frame"].astype(np.int64)
+    rows_at: dict[int, list[int]] = {}
+    for r, f in enumerate(pframe.tolist()):
+        if np.isfinite(players["player_track"][r]):
+            rows_at.setdefault(int(f), []).append(r)
+    skeletons = poses.by_frame()
+    has_skeleton = {(int(f), int(p)) for f, p in zip(poses.frame, poses.player, strict=True)}
+    pxy = np.column_stack([players["x_m"], players["y_m"]])
+
+    measured = np.flatnonzero(ball["filled"] == 0)
+    bf = ball["frame"].astype(np.int64)[measured]
+    bpx = np.column_stack([ball["x_px"], ball["y_px"]])[measured]
+    bxy = np.column_stack([ball["x_m"], ball["y_m"]])[measured]
+    k = cfg.touch_frames
+
+    def velocity(a: int, b: int) -> FloatArray | None:
+        gap = int(bf[b] - bf[a])
+        if b <= a or gap > 2 * k:
+            return None
+        v: FloatArray = (bpx[b] - bpx[a]) / gap
+        return v
+
+    who = np.full(len(ball), -1, dtype=np.int64)
+    for n, f in enumerate(bf.tolist()):
+        best, holder, height = cfg.touch_body, -1, 1.0
+        for row in skeletons.get(int(f), []):
+            d = poses.nearest(row, bpx[n], ANKLES, cfg.keypoint_conf)
+            if d < best:
+                best, holder = d, int(poses.player[row])
+                height = float(poses.box[row, 3] - poses.box[row, 1])
+        if holder >= 0:
+            before = velocity(max(n - k, 0), n)
+            after = velocity(n, min(n + k, len(bf) - 1))
+            speeds = [float(np.linalg.norm(v)) / height for v in (before, after) if v is not None]
+            slow = not speeds or min(speeds) < cfg.slow_body
+            turn = (
+                before is not None
+                and after is not None
+                and float(np.linalg.norm(after - before)) / height > cfg.turn_body
+            )
+            if not (slow or turn):
+                holder = -1
+        if holder < 0 and np.isfinite(bxy[n]).all():
+            near, best_m = -1, cfg.control_m
+            for r in rows_at.get(int(f), []):
+                d_m = float(np.hypot(*(pxy[r] - bxy[n])))
+                if d_m < best_m:
+                    near, best_m = int(players["player_track"][r]), d_m
+            if near >= 0 and (int(f), near) not in has_skeleton:
+                holder = near
+        who[measured[n]] = holder
+    team = np.array([team_of.get(int(p), NO_TEAM) for p in who], dtype=np.int64)
+    return who, team
 
 
 def _merge(items: list[Possession], cfg: EventConfig) -> list[Possession]:
@@ -247,10 +342,14 @@ def goal_sides(
 
 
 def detect_events(
-    players: TrackTable, ball: TrackTable, pitch: PitchTemplate, cfg: EventConfig | None = None
+    players: TrackTable,
+    ball: TrackTable,
+    pitch: PitchTemplate,
+    cfg: EventConfig | None = None,
+    poses: Poses | None = None,
 ) -> MatchEvents:
     cfg = cfg or EventConfig()
-    poss = possessions(players, ball, cfg)
+    poss = possessions(players, ball, cfg, poses)
     keepers = keeper_teams(poss)
     poss = [
         Possession(

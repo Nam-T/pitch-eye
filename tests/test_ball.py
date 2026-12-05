@@ -2,7 +2,14 @@ import numpy as np
 
 from pitch_eye.detection.ball import BallCandidates
 from pitch_eye.detection.cache import DetectionCache
-from pitch_eye.tracking.ball import BallConfig, choose_path, on_a_body, static_candidates
+from pitch_eye.detection.pose import N_KEYPOINTS, Poses
+from pitch_eye.tracking.ball import (
+    BallConfig,
+    at_a_foot,
+    choose_path,
+    on_a_body,
+    static_candidates,
+)
 
 FPS = 30.0
 
@@ -57,3 +64,23 @@ def test_a_candidate_on_a_shirt_is_not_the_ball() -> None:
     )
     # 100 is in the box's top 70% (60-102): a shirt; 116 is near the feet: a ball
     assert on_a_body(cands, people, 0.7).tolist() == [True, False]
+
+
+def test_a_candidate_at_an_ankle_is_the_ball_even_inside_the_box() -> None:
+    # a player near the camera, 100px tall, dribbling: the ball high up in their box
+    cands, _ = _cands([(0, 10.0, 15.0, 0.5), (0, 10.0, 12.0, 0.5)])  # centres (100, 150/120)
+    kp = np.zeros((1, N_KEYPOINTS, 2))
+    kp[0, 15], kp[0, 16] = (95.0, 160.0), (110.0, 175.0)  # ankles: one lifted to the ball
+    kp[0, 9], kp[0, 10] = (100.0, 118.0), (60.0, 118.0)  # a wrist by the second candidate
+    kp[0, 11], kp[0, 12] = (95.0, 115.0), (105.0, 115.0)
+    poses = Poses(
+        "v",
+        FPS,
+        np.array([0]),
+        np.array([7]),
+        np.array([[80.0, 80.0, 120.0, 180.0]]),
+        kp,
+        np.ones((1, N_KEYPOINTS)),
+    )
+    # 150 is 0.11 body heights from an ankle; 120 is nearer a wrist than an ankle
+    assert at_a_foot(cands, poses, BallConfig()).tolist() == [True, False]

@@ -35,6 +35,7 @@ uv run pitch-eye detect path/to/video.MP4                    # YOLO -> outputs/<
 uv run pitch-eye track                                       # team-aware tracking -> tracks.csv
 uv run pitch-eye clean                                       # join fragments into players, see docs/en/stitching.md
 uv run pitch-eye detect-ball                                 # ball candidates -> balls.npz
+uv run pitch-eye pose                                        # skeletons near the ball (touches) -> poses.npz
 uv run pitch-eye events                                      # ball path; passes, shots, goals, tackles, see docs/en/analytics.md
 uv run pitch-eye render                                      # draw the results on the video
 uv run pitch-eye analyze                                     # distance, speed, heatmaps, PDF ranking

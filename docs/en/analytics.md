@@ -52,10 +52,11 @@ flowchart LR
 - Teams are numbered as in the first video, matched by bib colour.
 - Distance and minutes are sums over the videos, top speed the best of them; nothing runs across the gap between two videos. 20261117: totals equal the sum of the two videos for all 16 players.
 
-## Ball and match events (`detect-ball`, `events`)
+## Ball and match events (`detect-ball`, `pose`, `events`)
 
 ```bash
 uv run pitch-eye detect-ball        # YOLO "sports ball" boxes, low confidence (~35 min / 9 min video) -> balls.npz
+uv run pitch-eye pose               # skeletons of the players near the ball (~7 min / 9 min video) -> poses.npz
 uv run pitch-eye events             # ball path -> ball.csv; passes, shots, goals, tackles -> events.csv
 uv run pitch-eye render             # draws the ball too once ball.csv exists
 uv run pitch-eye analyze            # adds the score, goals and each player's counts to report.html / ranking.pdf
@@ -64,8 +65,10 @@ uv run pitch-eye analyze            # adds the score, goals and each player's co
 ```mermaid
 flowchart LR
   A[balls.npz: every ball-like box] --> B[drop still objects, boxes the wrong size, boxes on a shirt]
+  P[poses.npz: skeletons near the ball] --> B
   B --> C[ball path: best chain of candidates frame to frame]
-  C --> D[possessions: ball at a player's feet]
+  C --> D[possessions: touches at the ankles, else distance]
+  P --> D
   D --> E[passes / shots / tackles: who has it next]
   C --> F[kick-offs: ball resting on the centre spot]
   F --> G[goals: last time out of sight near the goal before it]
@@ -75,9 +78,24 @@ flowchart LR
   I --> J[analyze / day]
 ```
 
-**Ball path** (`tracking/ball.py`). YOLO calls shoes, heads and cones a ball too, so every candidate is kept (confidence ≥ 0.05) and the path is chosen from how candidates move: something lying in the same 0.5m cell for 10s or more is not the ball; a box much larger or smaller than a ball at that spot on the pitch is not either (real balls are 1.3–2.2× the expected size because of motion blur, kept: 0.9–3.5); one in the top 70% of a player's box is on a shirt. The path is then the cheapest chain through the rest (cost per metre moved, per frame without the ball, per jump), gaps up to 0.5s filled (`filled` = 1).
+**Ball path** (`tracking/ball.py`). YOLO calls shoes, heads and cones a ball too, so every candidate is kept (confidence ≥ 0.05) and the path is chosen from how candidates move: something lying in the same 0.5m cell for 10s or more is not the ball; a box much larger or smaller than a ball at that spot on the pitch is not either (real balls are 1.3–2.2× the expected size because of motion blur, kept: 0.9–3.5); one in the top 70% of a player's box is on a shirt, unless a skeleton shows it within 0.3 body heights of an ankle and nearer than a wrist or a hip (a player near the camera dribbling has the ball high up in their box: without this the ball at a dribbler's feet was lost for ~3s). The path is then the cheapest chain through the rest (cost per metre moved, per frame without the ball, per jump), gaps up to 0.5s filled (`filled` = 1).
 
-**Events** (`analytics/events.py`). A player has the ball while it is within 1.2m of their feet for 0.15s or more. Between two possessions:
+**Skeletons** (`detection/pose.py`, `pitch-eye pose`). YOLO-pose (`weights/yolo26m-pose.pt`, 17 COCO keypoints) on a padded crop of every tracked player within 5m of the ball, at 320px per crop: a far player is too small for pose on the whole 4K frame. Needs `detect-ball` and `clean` first.
+
+**Touches.** With `poses.npz` (picked up by `events` when present) a player has the ball when they touch it, read in the image, not on the pitch plane: an ankle within 0.3 body heights of the ball, and the ball slowing down (< 0.1 body heights per frame over 4 frames before or after) or changing direction there. A ball in the air is placed far behind the player under it on the pitch plane, and a ball rolling past a player within 1.2m is no touch; both were read as possessions by distance. A one-touch pass counts (no minimum time). A player near the ball with no skeleton in that frame (their box was lost) falls back to distance.
+
+```mermaid
+flowchart LR
+  A[ball row] --> B{ankle within 0.3 body heights?}
+  B -- yes --> C{ball slows or turns?}
+  C -- yes --> T[touch: that player]
+  C -- no --> N[rolling past: nobody]
+  B -- no --> D{nearest within 1.2m has no skeleton?}
+  D -- yes --> T2[that player, by distance]
+  D -- no --> N
+```
+
+**Events** (`analytics/events.py`). Without skeletons, a player has the ball while it is within 1.2m of their feet for 0.15s or more. Between two possessions:
 
 | The ball goes | Event |
 |---|---|
@@ -100,7 +118,9 @@ The goalkeepers wear no bib: each joins the team they roll the ball out to more 
 
 `analyze` and `day` read the reviewed events; a key that matches no event is an error, not silently ignored.
 
-**How good it is.** Chapter 6 of 20261117 (8:52), checked on video by sample: goals all three found from kick-offs (two scorers named, one unseen); 9 of 12 completed passes and 9–10 of 11 missed passes right; tackles were double-counted before duels were merged (5 of 10 right), now 3–4 per video. All six chapters, every goal checked on video: 6 goals (Đỏ 3–3 Vàng), all at the right moment and to the right team after two fixes (a dribble across the spot read as a kick-off; a ball carried back to the centre hiding when it went in); 3 have no scorer (the ball is out of sight, or the conceding team touched it last, as in a goal-mouth scramble). Shots other than goals (13 in chapters 1–4) mostly look right; long shots that roll to the keeper count as saved. Chapter 5 (12 of each checked): 10 completed passes, 8–9 missed passes and 7 tackles right; most errors are tackles in a crowd (who took the ball is unclear) and a tackle read as an intercepted pass. Counts per player are good for comparing who passes and wins the ball a lot, not for single plays. Shots other than goals are found from saves and balls out over the end line only: a shot blocked by a defender counts as a lost ball, and shots toward the right goal that leave the picture are mostly missed. Possessions near the camera are lost when a player's box is cut by the bottom edge.
+**How good it is.** Touches against distance, chapter 4 of 20261117, five stretches (34–42s, 95–103s, 109–117s, 188–194s, 271–276s) watched every 0.2s: distance got 5 actions right, 4 wrong (a tackle on a player who fell but kept the ball; a pass back to the keeper read as a missed pass; a tackle then a pass read as one missed pass) and missed 6; touches got 11 right and none wrong, 1 unclear. Clusters of players far from the camera stay hard to call for both. The figures below were checked with distance only.
+
+Chapter 6 of 20261117 (8:52), checked on video by sample: goals all three found from kick-offs (two scorers named, one unseen); 9 of 12 completed passes and 9–10 of 11 missed passes right; tackles were double-counted before duels were merged (5 of 10 right), now 3–4 per video. All six chapters, every goal checked on video: 6 goals (Đỏ 3–3 Vàng), all at the right moment and to the right team after two fixes (a dribble across the spot read as a kick-off; a ball carried back to the centre hiding when it went in); 3 have no scorer (the ball is out of sight, or the conceding team touched it last, as in a goal-mouth scramble). Shots other than goals (13 in chapters 1–4) mostly look right; long shots that roll to the keeper count as saved. Chapter 5 (12 of each checked): 10 completed passes, 8–9 missed passes and 7 tackles right; most errors are tackles in a crowd (who took the ball is unclear) and a tackle read as an intercepted pass. Counts per player are good for comparing who passes and wins the ball a lot, not for single plays. Shots other than goals are found from saves and balls out over the end line only: a shot blocked by a defender counts as a lost ball, and shots toward the right goal that leave the picture are mostly missed. Possessions near the camera are lost when a player's box is cut by the bottom edge.
 
 ## Metrics (`stats.py`)
 - **Time on the pitch**: sum of consecutive steps (rows at most 0.2s apart). Filled frames (`filled` > 0) count: the player is still playing.
