@@ -3,7 +3,7 @@
 Writes `players.csv`, `analysis.json`, `team_shape.csv` (per second), heatmaps per
 player and per team, average positions per team, and `report.html` that shows them all.
 Given the match events (`analytics.events`), also the score, the goals and each player's
-passes, shots, goals, assists and tackles.
+passes, shots, goals, assists, tackles and times dispossessed.
 The report is a local file: it describes real people, so it is not published anywhere.
 """
 
@@ -218,6 +218,7 @@ def _write_report(
             + cell(c.goals)
             + cell(c.assists)
             + cell(c.tackles)
+            + cell(c.dispossessed)
         )
 
     rows = []
@@ -260,7 +261,7 @@ def _write_report(
     zone_heads = "".join(f"<th>{z} (m)</th>" for z in ZONE_NAMES)
     event_heads = (
         "<th>Chuyền chuẩn / tổng</th><th>Sút trúng / tổng</th><th>Bàn</th>"
-        "<th>Kiến tạo</th><th>Tắc bóng</th>"
+        "<th>Kiến tạo</th><th>Tắc bóng</th><th>Bị cướp bóng</th>"
         if counts is not None
         else ""
     )

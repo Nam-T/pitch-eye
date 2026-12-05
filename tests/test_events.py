@@ -110,6 +110,8 @@ def test_ball_lost_at_the_feet_is_a_tackle_far_away_a_missed_pass() -> None:
     ball = _ball([(0.0, a1), (1.0, a1), (1.3, b1), (2.5, b1)])
     found = detect_events(_players(3.0, spots), ball, PITCH)
     assert [(e.kind, e.player, e.other) for e in found.events] == [(TACKLE, B1, A1)]
+    counts = count_events(found.events)
+    assert counts[B1].tackles == 1 and counts[A1].dispossessed == 1
 
     far = {**SPOTS, B1: (1, (32.0, 22.0))}
     ball = _ball([(0.0, a1), (1.0, a1), (2.0, far[B1][1]), (3.0, far[B1][1])])

@@ -703,6 +703,7 @@ class EventCounts:
     goals: int = 0
     assists: int = 0
     tackles: int = 0
+    dispossessed: int = 0  # tackled: the ball taken from them by an opponent
 
 
 def count_events(events: list[Event]) -> dict[int, EventCounts]:
@@ -725,6 +726,7 @@ def count_events(events: list[Event]) -> dict[int, EventCounts]:
             add(e.other, "assists")
         elif e.kind == TACKLE:
             add(e.player, "tackles")
+            add(e.other, "dispossessed")
     return {p: EventCounts(**v) for p, v in c.items()}
 
 

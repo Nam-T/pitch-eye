@@ -102,7 +102,7 @@ flowchart LR
 | tới đồng đội | chuyền chuẩn |
 | từ trong 22m trước khung thành đối phương: bay nhanh về phía khung, hoặc tới thủ môn đội đó (cứu thua), hoặc ra qua đường biên ngang bên đó trong 2.5s | sút (trúng đích: bàn thắng hoặc thủ môn bắt; trượt: chệch khung) |
 | tới đối thủ cách từ 3m, hoặc ra ngoài sân | chuyền trượt |
-| tới đối thủ cách dưới 3m | đối thủ tắc bóng thành công (giành qua lại trong 0.6s: một pha tranh chấp) |
+| tới đối thủ cách dưới 3m | đối thủ tắc bóng thành công, người mất bóng được tính một lần bị cướp bóng (cột "Bị cướp bóng" trong báo cáo; giành qua lại trong 0.6s: một pha tranh chấp) |
 | không tới đồng đội, sút đi nhanh (≥ 8 m/s) từ trong 10m trước khung thành nhà | phá bóng, không phải chuyền trượt |
 | không tới đồng đội, từ một cú chạm lẻ (có khung xương: chưa khống chế bóng) | không tính: chặn bóng, chọc bóng, đánh đầu |
 

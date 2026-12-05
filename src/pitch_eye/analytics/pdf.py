@@ -235,11 +235,12 @@ def _ball_section(
                 f"{c.passes_complete}/{c.passes_complete + c.passes_missed}",
                 f"{c.shots_on}/{c.shots_on + c.shots_off}",
                 str(c.tackles),
+                str(c.dispossessed),
             ]
         )
     return [
         Spacer(1, 3 * mm),
-        Paragraph("3. Bàn thắng, kiến tạo, chuyền, sút, tắc bóng", h2),
+        Paragraph("3. Bàn thắng, kiến tạo, chuyền, sút, tắc bóng, bị cướp bóng", h2),
         _table(
             [
                 "#",
@@ -251,13 +252,14 @@ def _ball_section(
                 "Chuyền chuẩn / tổng",
                 "Sút trúng / tổng",
                 "Tắc bóng",
+                "Bị cướp bóng",
             ],
             rows,
             [s.team for s in ranked],
             team_colors,
             regular,
             bold,
-            widths=[10, 44, 18, 22, 14, 16, 24, 20, 16],
+            widths=[10, 38, 16, 20, 12, 16, 22, 18, 14, 14],
         ),
     ]
 

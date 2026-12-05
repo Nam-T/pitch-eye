@@ -102,7 +102,7 @@ flowchart LR
 | to a teammate | completed pass |
 | from within 22m of the other goal: fast toward its mouth, or to its keeper (a save), or out over its end line within 2.5s | shot (on target: a goal or a save; off target: wide) |
 | to an opponent 3m or more away, or off the pitch | missed pass |
-| to an opponent closer than 3m | tackle won by the opponent (back and forth within 0.6s: one duel) |
+| to an opponent closer than 3m | tackle won by the opponent, and the player counts it as dispossessed ("Bị cướp bóng" in the report; back and forth within 0.6s: one duel) |
 | not to a teammate, kicked away fast (≥ 8 m/s) from within 10m of the own goal | clearance, not a missed pass |
 | not to a teammate, from a lone touch (with touches: the ball never controlled) | nothing: a block, a poke, a header |
 
