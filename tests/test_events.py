@@ -1,6 +1,7 @@
 import numpy as np
 
 from pitch_eye.analytics.events import (
+    CLEARANCE,
     COMPLETE,
     GOAL,
     MISSED,
@@ -12,6 +13,8 @@ from pitch_eye.analytics.events import (
     UNKNOWN,
     Event,
     EventConfig,
+    Possession,
+    _drop_presses,
     apply_review,
     count_events,
     detect_events,
@@ -262,3 +265,47 @@ def test_a_player_with_no_skeleton_falls_back_to_distance() -> None:
     poses = _skeletons(ball, {A1: spots[A1]})
     got = possessions(_players(3.0, spots), ball, EventConfig(), poses)
     assert [(p.player, p.team) for p in got] == [(A1, 0), (B1, 1)]
+
+
+def test_a_foot_put_in_while_pressing_is_not_a_possession() -> None:
+    def held(player: int, team: int, t0: float, t1: float) -> Possession:
+        return Possession(player, team, t0, t1, np.array([20.0, 15.0]), np.array([20.0, 15.0]))
+
+    # B1 presses A1: one touch at the ball, then A1 has it again 0.2s later
+    got = _drop_presses(
+        [held(A1, 0, 0.0, 1.0), held(B1, 1, 1.3, 1.3), held(A1, 0, 1.5, 3.0)], EventConfig()
+    )
+    assert [(p.player, p.start_s, p.end_s) for p in got] == [(A1, 0.0, 3.0)]
+    # a lone touch to a teammate is a one-touch pass: kept
+    kept = [held(A1, 0, 0.0, 1.0), held(B1, 1, 1.3, 1.3), held(B2, 1, 1.5, 3.0)]
+    assert len(_drop_presses(kept, EventConfig())) == 3
+
+
+def test_a_touch_while_the_ball_is_hidden_at_the_foot() -> None:
+    # The ball rolls to A1, is hidden behind their leg for a second (filled), and leaves
+    # at a right angle: A1 touched it, though never seen at their foot.
+    spots = {A1: (0, (20.0, 15.0))}
+    ball = _touch_ball(
+        [(0.0, (10.0, 15.0)), (1.0, (20.0, 15.0)), (2.0, (20.0, 15.0)), (3.0, (20.0, 25.0))]
+    )
+    hidden = (ball["time_s"] > 0.95) & (ball["time_s"] < 2.05)
+    ball = TrackTable({**ball.columns, "filled": hidden.astype(float)})
+    got = possessions(_players(3.0, spots), ball, EventConfig(), _skeletons(ball, spots))
+    assert [p.player for p in got] == [A1]
+
+
+def test_a_ball_kicked_away_fast_from_near_the_own_goal_is_a_clearance() -> None:
+    spots = {KEEPER_LEFT: (-1, (2.0, 15.0)), A1: (0, (6.0, 15.0)), B1: (1, (26.0, 25.0))}
+    ball = _ball(
+        [
+            (0.0, (2.0, 15.0)),
+            (1.0, (2.0, 15.0)),  # the left keeper rolls it to A1 ...
+            (2.0, (6.0, 15.0)),
+            (3.0, (6.0, 15.0)),  # ... who kicks it away, 15 m/s, to B1
+            (4.5, (26.0, 25.0)),
+            (5.5, (26.0, 25.0)),
+        ]
+    )
+    found = detect_events(_players(5.5, spots), ball, PITCH)
+    got = [(e.kind, e.player) for e in found.events]
+    assert got == [(PASS, KEEPER_LEFT), (CLEARANCE, A1)]

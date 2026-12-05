@@ -22,7 +22,16 @@ from one player to the next, and that move is read as:
 - an opponent, the ball having travelled `duel_m` or more: a pass that missed (the
   opponent intercepted it); less: the opponent tackled the player (won it at their feet).
   Opponents taking it back and forth within `duel_s` is one duel, one change of hands;
-- off the pitch: a pass that missed.
+- off the pitch: a pass that missed;
+- not to a teammate, kicked away fast from within `clear_m` of the own goal: a
+  clearance, not a missed pass;
+- not to a teammate, from a lone touch (with touches: shorter than `min_control_s`,
+  the ball never controlled): nothing, a block or a poke at the ball (sample 20261117,
+  second chapter: a sliding tackle that sent the ball out read as a missed pass).
+
+With touches, a player's lone touch followed within `duel_s` by an opponent having the
+ball is a foot put in while pressing, not a possession (`_drop_presses`); a holder by
+distance needs `min_control_s`, as without skeletons.
 
 Goals come from kick-offs: the ball resting on the centre spot (`kick_off_rest_s`) and
 lying still there (`still_s`), not at the video's start, means the team kicking off has
@@ -54,12 +63,12 @@ from typing import Any
 import numpy as np
 
 from pitch_eye.calibration.pitch import PitchTemplate
-from pitch_eye.detection.detections import FloatArray, IntArray
+from pitch_eye.detection.detections import BoolArray, FloatArray, IntArray
 from pitch_eye.detection.pose import ANKLES, Poses
 from pitch_eye.tracking.table import TrackTable
 from pitch_eye.tracking.teams import NO_TEAM
 
-PASS, SHOT, GOAL, TACKLE = "pass", "shot", "goal", "tackle"
+PASS, SHOT, GOAL, TACKLE, CLEARANCE = "pass", "shot", "goal", "tackle", "clearance"
 COMPLETE, MISSED = "complete", "missed"
 ON_TARGET, OFF_TARGET = "on_target", "off_target"
 OWN_GOAL = "own_goal"
@@ -98,6 +107,8 @@ class EventConfig:
     turn_body: float = 0.08  # ... or changing velocity by more than this
     touch_frames: int = 4  # velocity over this many frames before and after
     keypoint_conf: float = 0.3
+    clear_m: float = 10.0  # a ball kicked away fast (`shot_speed_mps`) this near the own
+    # goal, to nobody of the team: a clearance, not a missed pass
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,8 +147,8 @@ def possessions(
     """Runs of the ball at one player's feet (module doc): by touches at the ankles with
     `poses`, else by distance on the pitch."""
     if poses is not None:
-        who, team = _foot_holders(players, ball, poses, cfg)
-        return _runs(ball, who, team, 0.0, cfg)
+        who, team, touched = _foot_holders(players, ball, poses, cfg)
+        return _drop_presses(_runs(ball, who, team, touched, cfg), cfg)
     frame = players["frame"].astype(np.int64)
     order = np.argsort(frame, kind="stable")
     frames = frame[order]
@@ -158,14 +169,16 @@ def possessions(
         j = int(np.argmin(d))
         if d[j] <= cfg.control_m:
             who[i], team[i] = int(pid[lo[i] + j]), int(pteam[lo[i] + j])
-    return _runs(ball, who, team, cfg.min_control_s, cfg)
+    return _runs(ball, who, team, np.zeros(len(ball), dtype=bool), cfg)
 
 
 def _runs(
-    ball: TrackTable, who: IntArray, team: IntArray, min_s: float, cfg: EventConfig
+    ball: TrackTable, who: IntArray, team: IntArray, touched: BoolArray, cfg: EventConfig
 ) -> list[Possession]:
     """Possessions from each ball row's holder (-1: nobody): the same holder again within
-    `merge_gap_s` continues a run, another ends it."""
+    `merge_gap_s` continues a run, another ends it. A run is kept if it has a touch
+    (`touched`) or lasts `min_control_s`: by distance alone, a player running past the
+    ball is near it for an instant."""
     bxy = np.column_stack([ball["x_m"], ball["y_m"]])
     t = ball["time_s"]
     out: list[Possession] = []
@@ -182,7 +195,7 @@ def _runs(
                     break
                 j = k
             k += 1
-        if t[j] - t[i] >= min_s:
+        if touched[i : j + 1].any() or t[j] - t[i] >= cfg.min_control_s:
             out.append(
                 Possession(int(who[i]), int(team[i]), float(t[i]), float(t[j]), bxy[i], bxy[j])
             )
@@ -190,15 +203,40 @@ def _runs(
     return _merge(out, cfg)
 
 
+def _drop_presses(poss: list[Possession], cfg: EventConfig) -> list[Possession]:
+    """A touch while pressing is not having the ball. A player's lone touch (a run shorter
+    than `min_control_s`) followed within `duel_s` by an opponent having it was a foot put
+    in, the opponent kept the ball (sample 20261117: a defender's foot at the ball for one
+    frame read as their possession, then as a missed pass to the player they pressed)."""
+    out: list[Possession] = []
+    for k, p in enumerate(poss):
+        nxt = poss[k + 1] if k + 1 < len(poss) else None
+        lone = p.end_s - p.start_s < cfg.min_control_s
+        if (
+            lone
+            and nxt is not None
+            and nxt.start_s - p.end_s <= cfg.duel_s
+            and p.team >= 0
+            and nxt.team >= 0
+            and nxt.team != p.team
+        ):
+            continue
+        out.append(p)
+    return _merge(out, cfg)
+
+
 def _foot_holders(
     players: TrackTable, ball: TrackTable, poses: Poses, cfg: EventConfig
-) -> tuple[IntArray, IntArray]:
-    """Who touches the ball at each measured ball row (module doc, touches).
+) -> tuple[IntArray, IntArray, BoolArray]:
+    """Who touches the ball at each ball row (module doc, touches).
 
     The player with an ankle within `touch_body` body heights of the ball in the image,
     the nearest such, if the ball slows down (`slow_body`) or turns (`turn_body`) there:
-    a ball rolling past a foot is not touched. A player near the ball with no skeleton in
-    that frame (their box was lost) falls back to the distance on the pitch."""
+    a ball rolling past a foot is not touched. In a short gap the ball was hidden in
+    (`filled`), its interpolated spot and the ball's velocity either side of the gap
+    tell: a keeper kicking it hides it behind their leg. A player near the ball with no skeleton in
+    that frame (their box was lost) falls back to the distance on the pitch (not a touch:
+    `touched` False)."""
     team_of: dict[int, int] = {}
     for p, tm in zip(players["player_track"], players["team"], strict=True):
         if np.isfinite(p):
@@ -213,29 +251,38 @@ def _foot_holders(
     pxy = np.column_stack([players["x_m"], players["y_m"]])
 
     measured = np.flatnonzero(ball["filled"] == 0)
-    bf = ball["frame"].astype(np.int64)[measured]
-    bpx = np.column_stack([ball["x_px"], ball["y_px"]])[measured]
-    bxy = np.column_stack([ball["x_m"], ball["y_m"]])[measured]
+    mf = ball["frame"].astype(np.int64)[measured]
+    mpx = np.column_stack([ball["x_px"], ball["y_px"]])[measured]
+    frames = ball["frame"].astype(np.int64)
+    bpx = np.column_stack([ball["x_px"], ball["y_px"]])
+    bxy = np.column_stack([ball["x_m"], ball["y_m"]])
     k = cfg.touch_frames
 
     def velocity(a: int, b: int) -> FloatArray | None:
-        gap = int(bf[b] - bf[a])
-        if b <= a or gap > 2 * k:
+        """Image velocity between measured rows a < b, if close enough in time."""
+        if a < 0 or b >= len(mf) or b <= a or int(mf[b] - mf[a]) > 2 * k:
             return None
-        v: FloatArray = (bpx[b] - bpx[a]) / gap
+        v: FloatArray = (mpx[b] - mpx[a]) / int(mf[b] - mf[a])
         return v
 
     who = np.full(len(ball), -1, dtype=np.int64)
-    for n, f in enumerate(bf.tolist()):
+    touched = np.zeros(len(ball), dtype=bool)
+    for i, f in enumerate(frames.tolist()):
+        if not np.isfinite(bpx[i]).all():
+            continue
         best, holder, height = cfg.touch_body, -1, 1.0
         for row in skeletons.get(int(f), []):
-            d = poses.nearest(row, bpx[n], ANKLES, cfg.keypoint_conf)
+            d = poses.nearest(row, bpx[i], ANKLES, cfg.keypoint_conf)
             if d < best:
                 best, holder = d, int(poses.player[row])
                 height = float(poses.box[row, 3] - poses.box[row, 1])
         if holder >= 0:
-            before = velocity(max(n - k, 0), n)
-            after = velocity(n, min(n + k, len(bf) - 1))
+            # measured rows around: the row itself, or those either side of a gap the
+            # ball was hidden in (often by the foot that touched it)
+            lo = int(np.searchsorted(mf, f, side="right")) - 1
+            hi = int(np.searchsorted(mf, f, side="left"))
+            before = velocity(lo - k, lo)
+            after = velocity(hi, hi + k)
             speeds = [float(np.linalg.norm(v)) / height for v in (before, after) if v is not None]
             slow = not speeds or min(speeds) < cfg.slow_body
             turn = (
@@ -245,17 +292,18 @@ def _foot_holders(
             )
             if not (slow or turn):
                 holder = -1
-        if holder < 0 and np.isfinite(bxy[n]).all():
+            touched[i] = holder >= 0
+        if holder < 0 and ball["filled"][i] == 0 and np.isfinite(bxy[i]).all():
             near, best_m = -1, cfg.control_m
             for r in rows_at.get(int(f), []):
-                d_m = float(np.hypot(*(pxy[r] - bxy[n])))
+                d_m = float(np.hypot(*(pxy[r] - bxy[i])))
                 if d_m < best_m:
                     near, best_m = int(players["player_track"][r]), d_m
             if near >= 0 and (int(f), near) not in has_skeleton:
                 holder = near
-        who[measured[n]] = holder
+        who[i] = holder
     team = np.array([team_of.get(int(p), NO_TEAM) for p in who], dtype=np.int64)
-    return who, team
+    return who, team, touched
 
 
 def _merge(items: list[Possession], cfg: EventConfig) -> list[Possession]:
@@ -350,7 +398,10 @@ def detect_events(
 ) -> MatchEvents:
     cfg = cfg or EventConfig()
     poss = possessions(players, ball, cfg, poses)
-    keepers = keeper_teams(poss)
+    # A keeper has the ball in their hands, not at their feet: their team from who gets
+    # it from them by distance (sample 20261117, fifth chapter: by touches, 4 balls
+    # against 3 swapped the two keepers and moved a goal).
+    keepers = keeper_teams(poss if poses is None else possessions(players, ball, cfg))
     poss = [
         Possession(
             p.player, keepers.get(p.player, p.team), p.start_s, p.end_s, p.start_xy, p.end_xy
@@ -398,6 +449,14 @@ def detect_events(
         past = first[0] < -m if target == 0.0 else first[0] > target + m
         return bool(past and -m <= first[1] <= pitch.width_m + m)
 
+    def kicked_fast(p: Possession) -> bool:
+        rows = (bt > p.end_s) & (bt <= p.end_s + cfg.speed_window_s) & np.isfinite(bxy).all(axis=1)
+        seen = bxy[rows]
+        if len(seen) < 2:
+            return False
+        dt = float(bt[rows][-1] - bt[rows][0])
+        return float(np.linalg.norm(seen[-1] - seen[0])) / max(dt, 1e-6) >= cfg.shot_speed_mps
+
     def aims_at_goal(p: Possession, path: FloatArray) -> bool:
         target = pitch.length_m - own_goal_x[p.team] if p.team in own_goal_x else None
         if target is None or len(path) == 0:
@@ -433,8 +492,13 @@ def detect_events(
             continue
         if b is None:
             continue
-        if teammate:
+        own = own_goal_x.get(a.team)
+        if not teammate and own is not None and abs(own - x) <= cfg.clear_m and kicked_fast(a):
+            events.append(Event(a.end_s, CLEARANCE, "", a.player, a.team, None, x, y))
+        elif teammate:
             events.append(Event(a.end_s, PASS, COMPLETE, a.player, a.team, b.player, x, y))
+        elif poses is not None and a.end_s - a.start_s < cfg.min_control_s:
+            continue  # a lone touch to nobody of the team: a block, a poke, not a pass
         elif off_pitch(path):
             events.append(Event(a.end_s, PASS, MISSED, a.player, a.team, None, x, y))
         else:
